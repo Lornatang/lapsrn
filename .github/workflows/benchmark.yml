@@ -1,0 +1,59 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Evaluate LapSRN benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      OMP_NUM_THREADS: "4"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --group uv
+      - run: uv sync --locked --no-dev --extra data --extra cpu
+      - name: Evaluate
+        run: |
+          uv run --no-sync python - <<'PY'
+          import json
+          from pathlib import Path
+
+          from lapsrn import evaluate
+          from lapsrn.utils.files import download_weights
+
+          download_weights("lapsrn")
+          results = {}
+          for scale in (2, 4, 8):
+              result = evaluate("lapsrn", device="cpu", scale=scale)
+              results[str(scale)] = result
+              print(json.dumps({"scale": scale, **result}), flush=True)
+          Path("benchmark-results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+          rows = [
+              "| Model | Scale | Set5 | Set14 | BSD100 | Urban100 |",
+              "| --- | ---: | ---: | ---: | ---: | ---: |",
+          ]
+          for scale in (2, 4, 8):
+              cells = []
+              for name in ("Set5", "Set14", "BSD100", "Urban100"):
+                  dataset = results[str(scale)]["datasets"][name]
+                  cells.append(f"{dataset['psnr']:.2f} / {dataset['ssim']:.4f}")
+              rows.append(f"| LapSRN | {scale}× | " + " | ".join(cells) + " |")
+          table = "\n".join(rows) + "\n"
+          Path("benchmark-table.md").write_text(table, encoding="utf-8")
+          print(table)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: |
+            benchmark-results.json
+            benchmark-table.md
