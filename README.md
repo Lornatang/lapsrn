@@ -24,8 +24,8 @@ lapsrn predict --input assets/sample_lr.png --output results/sample-x8.png --sca
 <table>
 <tr><th>Input</th><th>LapSRN 4×</th></tr>
 <tr>
-<td><img src="assets/sample_lr.png" width="192" alt="Low-resolution sample input"></td>
-<td><img src="assets/sample_sr.png" width="192" alt="LapSRN output at 4×"></td>
+<td><img src="assets/sample_lr.png" width="192" alt="Low-resolution bird photograph"></td>
+<td><img src="assets/sample_sr.png" width="192" alt="LapSRN output of the bird photograph at 4×"></td>
 </tr>
 </table>
 

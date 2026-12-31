@@ -72,7 +72,7 @@ def test_bundled_example():
     predictor = Predictor(download_weights("lapsrn"), device="cpu", scale=4)
     actual = predictor(Path("assets", "sample_lr.png"))
     expected = cv2.imread(str(Path("assets", "sample_sr.png")))
-    assert actual.shape == expected.shape == (256, 384, 3)
+    assert actual.shape == expected.shape == (288, 288, 3)
     assert np.abs(actual.astype(int) - expected.astype(int)).max() <= 1
 
 
