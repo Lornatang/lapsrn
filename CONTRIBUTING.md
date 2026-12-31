@@ -95,7 +95,7 @@ Declare dependencies in `pyproject.toml`. Add behavioral tests alongside changes
 
 The [release workflow](.github/workflows/release-tests.yml) runs on manual dispatch, a published release
 and the first day of each month at 04:17 UTC. It verifies that [Release v1.0.0](https://github.com/Lornatang/lapsrn/releases/tag/v1.0.0)
-ships the same `SHA256SUMS` as the Python package, then checks reference pyramid outputs and the bundled sample.
+ships the same `SHA256SUMS` as the Python package, then checks reference pyramid outputs and the bundled bird example.
 
 For a local run, enable `LAPSRN_RELEASE_TESTS=1` and execute `python -m pytest -q tests/test_release.py`.
 `lapsrn download lapsrn` downloads `lapsrn.pt` from the versioned GitHub Release, stores it under

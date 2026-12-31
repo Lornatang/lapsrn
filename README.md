@@ -16,16 +16,16 @@ git clone https://github.com/Lornatang/lapsrn.git
 cd lapsrn
 python -m pip install -e .
 lapsrn download lapsrn
-lapsrn predict --input assets/sample_lr.png --output results/sample-x4.png
-lapsrn predict --input assets/sample_lr.png --output results/sample-x2.png --scale 2
-lapsrn predict --input assets/sample_lr.png --output results/sample-x8.png --scale 8
+lapsrn predict --input assets/bird_lr.png --output results/bird-x4.png
+lapsrn predict --input assets/bird_lr.png --output results/bird-x2.png --scale 2
+lapsrn predict --input assets/bird_lr.png --output results/bird-x8.png --scale 8
 ```
 
 <table>
 <tr><th>Input</th><th>LapSRN 4×</th></tr>
 <tr>
-<td><img src="assets/sample_lr.png" width="192" alt="Low-resolution bird photograph"></td>
-<td><img src="assets/sample_sr.png" width="192" alt="LapSRN output of the bird photograph at 4×"></td>
+<td><img src="assets/bird_lr.png" width="192" alt="Low-resolution bird photograph"></td>
+<td><img src="assets/bird_sr.png" width="192" alt="LapSRN output of the bird photograph at 4×"></td>
 </tr>
 </table>
 
@@ -143,7 +143,7 @@ device type and process count.
 from lapsrn import Predictor
 
 predictor = Predictor("results/pretrained_models/lapsrn.pt", scale=4)
-predictor.predict("assets/sample_lr.png", "results/sample-x4.png")
+predictor.predict("assets/bird_lr.png", "results/bird-x4.png")
 ```
 
 Pass a file or directory to `predictor.predict()`. For OpenCV arrays, `predictor(image)` accepts

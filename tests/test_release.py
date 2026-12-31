@@ -70,8 +70,8 @@ def test_release_weights_initialize_training():
 def test_bundled_example():
     """Reproduce the bundled sample output with the released weights."""
     predictor = Predictor(download_weights("lapsrn"), device="cpu", scale=4)
-    actual = predictor(Path("assets", "sample_lr.png"))
-    expected = cv2.imread(str(Path("assets", "sample_sr.png")))
+    actual = predictor(Path("assets", "bird_lr.png"))
+    expected = cv2.imread(str(Path("assets", "bird_sr.png")))
     assert actual.shape == expected.shape == (288, 288, 3)
     assert np.abs(actual.astype(int) - expected.astype(int)).max() <= 1
 
