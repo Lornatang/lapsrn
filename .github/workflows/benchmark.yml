@@ -2,6 +2,27 @@ name: Benchmark
 
 on:
   workflow_dispatch:
+    inputs:
+      scales:
+        description: JSON array of scales to evaluate
+        required: false
+        default: '[2, 4, 8]'
+      parts:
+        description: JSON array of parts to evaluate
+        required: false
+        default: '["small", "0", "1", "2", "3"]'
+      shards:
+        description: Number of Urban100 shards
+        required: false
+        default: '4'
+      combine:
+        description: Combine full benchmark results
+        required: false
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+        default: 'true'
 
 permissions:
   contents: read
@@ -14,14 +35,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scale: [2, 4, 8]
-        part: [small, "0", "1", "2", "3"]
+        scale: ${{ fromJSON(inputs.scales) }}
+        part: ${{ fromJSON(inputs.parts) }}
     env:
       OMP_NUM_THREADS: "4"
       HF_HUB_DISABLE_TELEMETRY: "1"
       SCALE: ${{ matrix.scale }}
       PART: ${{ matrix.part }}
-      SHARDS: "4"
+      SHARDS: ${{ inputs.shards }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -73,6 +94,7 @@ jobs:
           path: benchmark-results-x${{ matrix.scale }}-${{ matrix.part }}.json
   combine:
     name: Combine LapSRN benchmark results
+    if: ${{ inputs.combine == 'true' }}
     needs: benchmark
     runs-on: ubuntu-latest
     steps:
@@ -86,6 +108,7 @@ jobs:
           import json
           from pathlib import Path
 
+          shards_count = 4
           results = {}
           rows = [
               "| Model | Scale | Set5 | Set14 | BSD100 | Urban100 |",
@@ -96,7 +119,7 @@ jobs:
               datasets = dict(small["datasets"])
               shards = [
                   json.loads(Path(f"benchmark-results-x{scale}-{shard}.json").read_text(encoding="utf-8"))["datasets"]["Urban100"]
-                  for shard in range(4)
+                  for shard in range(shards_count)
               ]
               count = sum(item["num_images"] for item in shards)
               if count != 100:
