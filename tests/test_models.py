@@ -85,6 +85,21 @@ def test_forward_at_matches_full_pyramid(scale, level):
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
+def test_forward_at_skips_unused_pyramid_levels():
+    """Stop before building levels beyond the requested scale."""
+    model = LapSRN(channels=8, num_layers=2).eval()
+    called = []
+    for name in ("laplacian_pyramid_conv4", "laplacian_pyramid_conv7"):
+        getattr(model, name).register_forward_hook(lambda module, args, output, name=name: called.append(name))
+    x = torch.rand(1, 1, 9, 11)
+    with torch.inference_mode():
+        model.forward_at(x, 2)
+    assert called == []
+    with torch.inference_mode():
+        model.forward_at(x, 4)
+    assert called == ["laplacian_pyramid_conv4"]
+
+
 @pytest.mark.parametrize("scale", [0, 1, 3, 16, True])
 def test_forward_at_rejects_invalid_scale(scale):
     """Reject scales outside the trained pyramid.

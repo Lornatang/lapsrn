@@ -165,18 +165,18 @@ class LapSRN(nn.Module):
         lpc2 = self.laplacian_pyramid_conv2(x)
         lpc3 = self.laplacian_pyramid_conv3(lpc1)
         out1 = lpc2 + lpc3
+        yield out1
 
         lpc4 = self.laplacian_pyramid_conv4(lpc1)
         lpc5 = self.laplacian_pyramid_conv5(out1)
         lpc6 = self.laplacian_pyramid_conv6(lpc4)
         out2 = lpc5 + lpc6
+        yield out2
 
         lpc7 = self.laplacian_pyramid_conv7(lpc4)
         lpc8 = self.laplacian_pyramid_conv8(out2)
         lpc9 = self.laplacian_pyramid_conv9(lpc7)
         out3 = lpc8 + lpc9
-        yield out1
-        yield out2
         yield out3
 
     def forward_at(self, x: torch.Tensor, scale: int) -> torch.Tensor:
