@@ -164,7 +164,8 @@ for scale in (2, 4, 8):
 
 The evaluator uses full-image FP32 inference. Use `--datasets Set5` to select a single benchmark.
 `--output` writes one directory per benchmark. The predictor’s CUDA autocast, aligned tiling and batch mode
-are separate deployment options.
+are separate deployment options. Measured results for the v1.0.0 weights are listed in the
+[README benchmark table](../README.md#benchmark-results).
 
 - For scales 2 and 4, stored bicubic pairs are used by default. For scale 8, or with `--paper`, pairs are
   regenerated from the HR reference: the smallest stored scale row (2× on these snapshots, or an uncropped

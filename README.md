@@ -95,11 +95,21 @@ contributes equally to the overall mean. See the
 
 ### Benchmark results
 
-This README does not claim benchmark scores that were not measured in the refactored pipeline.
-The previous flat project reported Set5 PSNR values under its own dataset layout and resize
-pipeline; they are retained for provenance only in the
-[experiment notes](docs/experiments.md#legacy-results). Run `lapsrn evaluate` to produce scores
-with the protocol above and the released weights.
+**Measured results.** These scores use the [v1.0.0 LapSRN weights][release] and full-image FP32
+inference on GitHub Actions (`ubuntu-latest`, 4 CPU threads). Scales 2× and 4× use stored bicubic pairs
+and floating-point predictions. Scale 8× regenerates aligned pairs from the stored HR reference and
+quantizes predictions to 8-bit levels. The evaluator crops `scale` pixels from each edge and scores
+BT.601 luminance against the luminance reference. Each cell shows **PSNR (dB) / SSIM**. Higher is
+better for both metrics. Each dataset mean is the average of per-image scores.
+
+| Model | Scale | Set5 | Set14 | BSD100 | Urban100 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LapSRN | 2× | 37.30 / 0.9565 | 32.94 / 0.9098 | 31.69 / 0.8908 | 30.24 / 0.9059 |
+| LapSRN | 4× | 31.34 / 0.8819 | 28.04 / 0.7667 | 27.22 / 0.7224 | 25.00 / 0.7457 |
+| LapSRN | 8× | 26.09 / 0.7391 | 24.43 / 0.6204 | 24.53 / 0.5824 | 21.78 / 0.5766 |
+
+The legacy table from the previous flat project is retained in the
+[experiment notes](docs/experiments.md#legacy-results) for provenance.
 
 ## Train
 
