@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from lapsrn.config import SCALE_TO_LEVEL, validate_scale
+from lapsrn.config import validate_scale
 from lapsrn.utils.checkpoint import load_model
 from lapsrn.utils.files import WEIGHTS
 from lapsrn.utils.image import bgr_to_tensor, merge_luma, rgb_to_y, save_image, tensor_to_bgr
@@ -87,8 +87,8 @@ class Predictor:
         """
         batch = torch.stack(images).to(self.device)
         with torch.autocast(self.device.type, enabled=self.device.type == "cuda"):
-            output = self.model(rgb_to_y(batch))
-        sr_y = output[SCALE_TO_LEVEL[self.scale]].float().clamp_(0, 1)
+            output = self.model.forward_at(rgb_to_y(batch), self.scale)
+        sr_y = output.float().clamp_(0, 1)
         reconstructed = merge_luma(batch, sr_y, self.scale)
         return [tensor_to_bgr(image) for image in reconstructed]
 

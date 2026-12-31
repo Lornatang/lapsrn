@@ -12,10 +12,13 @@
 # limitations under the License.
 # ==============================================================================
 import math
+from collections.abc import Iterator
 
 import numpy as np
 import torch
 from torch import nn
+
+from lapsrn.config import SCALE_TO_LEVEL, validate_scale
 
 
 def get_upsample_filter(size: int) -> torch.Tensor:
@@ -131,8 +134,31 @@ class LapSRN(nn.Module):
         Raises:
             ValueError: If the input is not a nonempty NCHW batch with one channel.
         """
+        self._validate_input(x)
+        out1, out2, out3 = self._pyramid(x)
+        return out1, out2, out3
+
+    def _validate_input(self, x: torch.Tensor) -> None:
+        """Require a nonempty single-channel NCHW batch.
+
+        Args:
+            x (torch.Tensor): Candidate luminance input.
+
+        Raises:
+            ValueError: If the input is not a nonempty single-channel NCHW batch.
+        """
         if x.ndim != 4 or x.size(1) != 1 or min(x.shape[-2:]) < 1:
             raise ValueError("Expected an NCHW batch with one channel and positive spatial dimensions")
+
+    def _pyramid(self, x: torch.Tensor) -> Iterator[torch.Tensor]:
+        """Yield each progressively reconstructed pyramid level.
+
+        Args:
+            x (torch.Tensor): Validated single-channel NCHW luminance batch.
+
+        Yields:
+            torch.Tensor: Unclipped x2, x4 and x8 predictions in order.
+        """
         out = self.conv1(x)
 
         lpc1 = self.laplacian_pyramid_conv1(out)
@@ -149,7 +175,30 @@ class LapSRN(nn.Module):
         lpc8 = self.laplacian_pyramid_conv8(out2)
         lpc9 = self.laplacian_pyramid_conv9(lpc7)
         out3 = lpc8 + lpc9
-        return out1, out2, out3
+        yield out1
+        yield out2
+        yield out3
+
+    def forward_at(self, x: torch.Tensor, scale: int) -> torch.Tensor:
+        """Reconstruct only the requested pyramid level.
+
+        Args:
+            x (torch.Tensor): NCHW single-channel luminance input.
+            scale (int): Supported magnification factor of 2, 4 or 8.
+
+        Returns:
+            torch.Tensor: Unclipped prediction at the requested scale.
+
+        Raises:
+            ValueError: If the scale is unsupported or the input layout is invalid.
+        """
+        validate_scale(scale)
+        self._validate_input(x)
+        level = SCALE_TO_LEVEL[scale]
+        for index, output in enumerate(self._pyramid(x)):
+            if index == level:
+                return output
+        raise AssertionError("Pyramid did not produce the requested level")
 
     def _initialize_weights(self) -> None:
         """Initialize convolutions with Kaiming weights and transposed kernels with bilinear filters."""

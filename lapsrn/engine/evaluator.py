@@ -15,14 +15,16 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from statistics import fmean
+from typing import cast
 
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
-from lapsrn.config import SCALE_TO_LEVEL, BenchmarkSource, Config, load_config
+from lapsrn.config import BenchmarkSource, Config, load_config
 from lapsrn.data.dataset import BenchmarkDataset
 from lapsrn.metrics.quality import EvaluationResult, compute_psnr_ssim
+from lapsrn.models.networks import LapSRN
 from lapsrn.utils.checkpoint import load_model
 from lapsrn.utils.files import WEIGHTS
 from lapsrn.utils.image import merge_luma, rgb_to_y, save_image, tensor_to_bgr
@@ -71,7 +73,7 @@ def evaluate_batches(
         for batch in loader:
             lr = batch["lr"].to(device, non_blocking=True)
             gt = batch["gt"].to(device, non_blocking=True)
-            sr_y = model(rgb_to_y(lr))[SCALE_TO_LEVEL[scale]].clamp_(0, 1)
+            sr_y = cast(LapSRN, model).forward_at(rgb_to_y(lr), scale).clamp_(0, 1)
             gt_y = rgb_to_y(gt)
             scores = list(compute_psnr_ssim(sr_y, gt_y, scale, y_only=False, paper=ev.generate_pairs))
             totals[:-1] += torch.stack(scores).sum(dim=1, dtype=torch.float64)

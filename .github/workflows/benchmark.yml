@@ -8,12 +8,17 @@ permissions:
 
 jobs:
   benchmark:
-    name: Evaluate LapSRN benchmarks
+    name: Evaluate LapSRN (${{ matrix.scale }}×)
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        scale: [2, 4, 8]
     env:
       OMP_NUM_THREADS: "4"
       HF_HUB_DISABLE_TELEMETRY: "1"
+      SCALE: ${{ matrix.scale }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -25,28 +30,63 @@ jobs:
         run: |
           uv run --no-sync python - <<'PY'
           import json
+          import os
           from pathlib import Path
 
           from lapsrn import evaluate
           from lapsrn.utils.files import download_weights
 
+          scale = int(os.environ["SCALE"])
           download_weights("lapsrn")
+          result = evaluate("lapsrn", device="cpu", scale=scale)
+          Path(f"benchmark-results-x{scale}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+          cells = []
+          for name in ("Set5", "Set14", "BSD100", "Urban100"):
+              dataset = result["datasets"][name]
+              cells.append(f"{dataset['psnr']:.2f} / {dataset['ssim']:.4f}")
+          table = (
+              "| Model | Scale | Set5 | Set14 | BSD100 | Urban100 |\n"
+              "| --- | ---: | ---: | ---: | ---: | ---: |\n"
+              f"| LapSRN | {scale}× | " + " | ".join(cells) + " |\n"
+          )
+          Path(f"benchmark-table-x{scale}.md").write_text(table, encoding="utf-8")
+          print(table, flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results-x${{ matrix.scale }}
+          path: |
+            benchmark-results-x${{ matrix.scale }}.json
+            benchmark-table-x${{ matrix.scale }}.md
+  combine:
+    name: Combine LapSRN benchmark results
+    needs: benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: benchmark-results-x*
+          merge-multiple: true
+      - name: Combine results
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
           results = {}
-          for scale in (2, 4, 8):
-              result = evaluate("lapsrn", device="cpu", scale=scale)
-              results[str(scale)] = result
-              print(json.dumps({"scale": scale, **result}), flush=True)
-          Path("benchmark-results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
           rows = [
               "| Model | Scale | Set5 | Set14 | BSD100 | Urban100 |",
               "| --- | ---: | ---: | ---: | ---: | ---: |",
           ]
           for scale in (2, 4, 8):
+              result = json.loads(Path(f"benchmark-results-x{scale}.json").read_text(encoding="utf-8"))
+              results[str(scale)] = result
               cells = []
               for name in ("Set5", "Set14", "BSD100", "Urban100"):
-                  dataset = results[str(scale)]["datasets"][name]
+                  dataset = result["datasets"][name]
                   cells.append(f"{dataset['psnr']:.2f} / {dataset['ssim']:.4f}")
               rows.append(f"| LapSRN | {scale}× | " + " | ".join(cells) + " |")
+          Path("benchmark-results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
           table = "\n".join(rows) + "\n"
           Path("benchmark-table.md").write_text(table, encoding="utf-8")
           print(table)

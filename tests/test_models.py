@@ -68,6 +68,34 @@ def test_model_state_dict_keys_and_count():
     assert len(LapSRN(channels=8, num_layers=2).state_dict()) == 20 + 6 * 2
 
 
+@pytest.mark.parametrize("scale,level", [(2, 0), (4, 1), (8, 2)])
+def test_forward_at_matches_full_pyramid(scale, level):
+    """Compute only the requested level without changing its prediction.
+
+    Args:
+        scale (int): Requested magnification factor.
+        level (int): Index of the corresponding output in the full pyramid tuple.
+    """
+    torch.manual_seed(23)
+    model = LapSRN(channels=8, num_layers=2).eval()
+    x = torch.rand(2, 1, 9, 11)
+    with torch.inference_mode():
+        expected = model(x)[level]
+        actual = model.forward_at(x, scale)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("scale", [0, 1, 3, 16, True])
+def test_forward_at_rejects_invalid_scale(scale):
+    """Reject scales outside the trained pyramid.
+
+    Args:
+        scale (int): Unsupported magnification factor.
+    """
+    with pytest.raises(ValueError, match="Scale"):
+        LapSRN(channels=8, num_layers=2).forward_at(torch.rand(1, 1, 4, 4), scale)
+
+
 def test_model_initializes_bilinear_transposed_filters():
     """Start upsampling kernels from the repeated bilinear filter."""
     model = LapSRN(channels=8, num_layers=2)
