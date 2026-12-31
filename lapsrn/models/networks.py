@@ -21,21 +21,6 @@ from torch import nn
 from lapsrn.config import SCALE_TO_LEVEL, validate_scale
 
 
-def get_upsample_filter(size: int) -> torch.Tensor:
-    """Build a 2D bilinear kernel suitable for transposed-convolution initialization.
-
-    Args:
-        size (int): Square kernel side length.
-
-    Returns:
-        torch.Tensor: Float32 bilinear kernel of shape (size, size).
-    """
-    factor = (size + 1) // 2
-    center = factor - 1 if size % 2 == 1 else factor - 0.5
-    og = np.ogrid[:size, :size]
-    return torch.from_numpy((1 - abs(og[0] - center) / factor) * (1 - abs(og[1] - center) / factor)).float()
-
-
 class ConvLayer(nn.Module):
     """Apply a 3 x 3 convolution and leaky ReLU inside one pyramid level."""
 
@@ -46,7 +31,7 @@ class ConvLayer(nn.Module):
             channels (int): Number of feature channels.
         """
         super().__init__()
-        self.cl = nn.Sequential(nn.Conv2d(channels, channels, (3, 3), (1, 1), (1, 1)), nn.LeakyReLU(0.2, True))
+        self.cl = nn.Sequential(nn.Conv2d(channels, channels, (3, 3), stride=(1, 1), padding=(1, 1)), nn.LeakyReLU(0.2, True))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Extract features for the next pyramid layer.
@@ -75,8 +60,8 @@ class LapSRN(nn.Module):
         """Register the shared feature extractor and three progressive pyramid levels.
 
         Args:
-            channels (int, optional): Feature width of the pyramid convolutions. Defaults to 64.
-            num_layers (int, optional): Convolution layers per pyramid level before upsampling. Defaults to 5.
+            channels (int): Feature width of the pyramid convolutions. Defaults to 64.
+            num_layers (int): Convolution layers per pyramid level before upsampling. Defaults to 5.
 
         Raises:
             ValueError: If channels or num_layers is not a positive integer.
@@ -86,25 +71,22 @@ class LapSRN(nn.Module):
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
         self.architecture = dict(channels=channels, num_layers=num_layers)
-        self.conv1 = nn.Sequential(
-            nn.Conv2d(1, channels, (3, 3), (1, 1), (1, 1)),
-            nn.LeakyReLU(0.2, True),
-        )
+        self.conv1 = nn.Sequential(nn.Conv2d(1, channels, (3, 3), stride=(1, 1), padding=(1, 1)), nn.LeakyReLU(0.2, True))
 
         # Scale 2
         self.laplacian_pyramid_conv1 = self._build_pyramid_block(channels, num_layers)
-        self.laplacian_pyramid_conv2 = nn.ConvTranspose2d(1, 1, (4, 4), (2, 2), (1, 1))
-        self.laplacian_pyramid_conv3 = nn.Conv2d(channels, 1, (3, 3), (1, 1), (1, 1))
+        self.laplacian_pyramid_conv2 = nn.ConvTranspose2d(1, 1, (4, 4), stride=(2, 2), padding=(1, 1))
+        self.laplacian_pyramid_conv3 = nn.Conv2d(channels, 1, (3, 3), stride=(1, 1), padding=(1, 1))
 
         # Scale 4
         self.laplacian_pyramid_conv4 = self._build_pyramid_block(channels, num_layers)
-        self.laplacian_pyramid_conv5 = nn.ConvTranspose2d(1, 1, (4, 4), (2, 2), (1, 1))
-        self.laplacian_pyramid_conv6 = nn.Conv2d(channels, 1, (3, 3), (1, 1), (1, 1))
+        self.laplacian_pyramid_conv5 = nn.ConvTranspose2d(1, 1, (4, 4), stride=(2, 2), padding=(1, 1))
+        self.laplacian_pyramid_conv6 = nn.Conv2d(channels, 1, (3, 3), stride=(1, 1), padding=(1, 1))
 
         # Scale 8
         self.laplacian_pyramid_conv7 = self._build_pyramid_block(channels, num_layers)
-        self.laplacian_pyramid_conv8 = nn.ConvTranspose2d(1, 1, (4, 4), (2, 2), (1, 1))
-        self.laplacian_pyramid_conv9 = nn.Conv2d(channels, 1, (3, 3), (1, 1), (1, 1))
+        self.laplacian_pyramid_conv8 = nn.ConvTranspose2d(1, 1, (4, 4), stride=(2, 2), padding=(1, 1))
+        self.laplacian_pyramid_conv9 = nn.Conv2d(channels, 1, (3, 3), stride=(1, 1), padding=(1, 1))
         self._initialize_weights()
 
     @staticmethod
@@ -119,7 +101,7 @@ class LapSRN(nn.Module):
             nn.Sequential: Feature convolutions followed by transposed convolution and activation.
         """
         layers: list[nn.Module] = [ConvLayer(channels) for _ in range(num_layers)]
-        layers.extend([nn.ConvTranspose2d(channels, channels, (4, 4), (2, 2), (1, 1)), nn.LeakyReLU(0.2, True)])
+        layers.extend([nn.ConvTranspose2d(channels, channels, (4, 4), stride=(2, 2), padding=(1, 1)), nn.LeakyReLU(0.2, True)])
         return nn.Sequential(*layers)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -137,6 +119,27 @@ class LapSRN(nn.Module):
         self._validate_input(x)
         out1, out2, out3 = self._pyramid(x)
         return out1, out2, out3
+
+    def forward_at(self, x: torch.Tensor, scale: int) -> torch.Tensor:
+        """Reconstruct only the requested pyramid level.
+
+        Args:
+            x (torch.Tensor): NCHW single-channel luminance input.
+            scale (int): Supported magnification factor of 2, 4 or 8.
+
+        Returns:
+            torch.Tensor: Unclipped prediction at the requested scale.
+
+        Raises:
+            ValueError: If the scale is unsupported or the input layout is invalid.
+        """
+        validate_scale(scale)
+        self._validate_input(x)
+        level = SCALE_TO_LEVEL[scale]
+        for index, output in enumerate(self._pyramid(x)):
+            if index == level:
+                return output
+        raise AssertionError("Pyramid did not produce the requested level")
 
     def _validate_input(self, x: torch.Tensor) -> None:
         """Require a nonempty single-channel NCHW batch.
@@ -179,27 +182,6 @@ class LapSRN(nn.Module):
         out3 = lpc8 + lpc9
         yield out3
 
-    def forward_at(self, x: torch.Tensor, scale: int) -> torch.Tensor:
-        """Reconstruct only the requested pyramid level.
-
-        Args:
-            x (torch.Tensor): NCHW single-channel luminance input.
-            scale (int): Supported magnification factor of 2, 4 or 8.
-
-        Returns:
-            torch.Tensor: Unclipped prediction at the requested scale.
-
-        Raises:
-            ValueError: If the scale is unsupported or the input layout is invalid.
-        """
-        validate_scale(scale)
-        self._validate_input(x)
-        level = SCALE_TO_LEVEL[scale]
-        for index, output in enumerate(self._pyramid(x)):
-            if index == level:
-                return output
-        raise AssertionError("Pyramid did not produce the requested level")
-
     def _initialize_weights(self) -> None:
         """Initialize convolutions with Kaiming weights and transposed kernels with bilinear filters."""
         for module in self.modules():
@@ -222,7 +204,7 @@ class CharbonnierLoss(nn.Module):
         """Store the positive stability constant.
 
         Args:
-            eps (float, optional): Constant inside the square root. Defaults to 1e-6.
+            eps (float): Constant inside the square root. Defaults to 1e-6.
 
         Raises:
             ValueError: If eps is not finite and positive.
@@ -243,3 +225,18 @@ class CharbonnierLoss(nn.Module):
             torch.Tensor: Scalar mean Charbonnier loss.
         """
         return torch.mean(torch.sqrt(torch.pow(target - inputs, 2) + self.eps))
+
+
+def get_upsample_filter(size: int) -> torch.Tensor:
+    """Build a 2D bilinear kernel suitable for transposed-convolution initialization.
+
+    Args:
+        size (int): Square kernel side length.
+
+    Returns:
+        torch.Tensor: Float32 bilinear kernel of shape (size, size).
+    """
+    factor = (size + 1) // 2
+    center = factor - 1 if size % 2 == 1 else factor - 0.5
+    og = np.ogrid[:size, :size]
+    return torch.from_numpy((1 - abs(og[0] - center) / factor) * (1 - abs(og[1] - center) / factor)).float()

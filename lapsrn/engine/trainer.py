@@ -42,32 +42,17 @@ from .evaluator import evaluate_batches
 from .runtime import TrainingContext, build_epoch_record, log_epoch_metrics, reduce_sum, save_run_metadata, training_context
 
 
-def _gloo_gradient(world_size: int, bucket: dist.GradBucket) -> torch.futures.Future[torch.Tensor]:
-    """Average a CUDA gradient bucket through Gloo without native CUDA reductions.
-
-    Args:
-        world_size (int): Number of processes sharing the global batch.
-        bucket (dist.GradBucket): Packed model gradients accumulated by DDP.
-
-    Returns:
-        torch.futures.Future[torch.Tensor]: Completed future containing the averaged gradients on the training GPU.
-    """
-    result: torch.futures.Future[torch.Tensor] = torch.futures.Future()
-    result.set_result(reduce_sum(bucket.buffer()).div_(world_size))
-    return result
-
-
 class Trainer:
     """Keep one model, its optimizer and the state shared across epochs."""
 
-    def __init__(self, config: Config, context: TrainingContext, resume: Path | None = None, *, metadata: dict | None = None):
+    def __init__(self, config: Config, context: TrainingContext, resume: Path | None = None, *, metadata: dict | None = None) -> None:
         """Build unwrapped exportable weights and a distributed training forward pass.
 
         Args:
             config (Config): Validated training and evaluation settings.
             context (TrainingContext): Device, global rank and process count for this run.
-            resume (Path | None, optional): Epoch checkpoint to restore, if any. Defaults to None.
-            metadata (dict | None, optional): Dataset revisions, shard digests and sample counts. Defaults to None.
+            resume (Path | None): Epoch checkpoint to restore, if any. Defaults to None.
+            metadata (dict | None): Dataset revisions, shard digests and sample counts. Defaults to None.
 
         Raises:
             ValueError: If the checkpoint settings, architecture or optimizer state are incompatible.
@@ -84,11 +69,20 @@ class Trainer:
         opt, training = config.optimizer, config.train
         if opt.name == "sgd":
             self.optimizer: Optimizer = SGD(
-                self.model.parameters(), lr=opt.lr, momentum=opt.momentum, weight_decay=opt.weight_decay, nesterov=opt.nesterov
+                self.model.parameters(),
+                lr=opt.lr,
+                momentum=opt.momentum,
+                weight_decay=opt.weight_decay,
+                nesterov=opt.nesterov,
             )
         else:
             self.optimizer = Adam(
-                self.model.parameters(), lr=opt.lr, betas=opt.betas, eps=opt.eps, weight_decay=opt.weight_decay, fused=self.use_cuda
+                self.model.parameters(),
+                lr=opt.lr,
+                betas=opt.betas,
+                eps=opt.eps,
+                weight_decay=opt.weight_decay,
+                fused=self.use_cuda,
             )
         self.scheduler = LambdaLR(self.optimizer, lambda epoch: opt.gamma ** sum(epoch >= milestone for milestone in opt.milestones))
         self.scaler = torch.amp.GradScaler("cuda", init_scale=256, enabled=self.use_cuda and training.amp)
@@ -107,15 +101,6 @@ class Trainer:
             self.optimizer_steps = self.progress.updates
         else:
             self.progress, self.records = TrainingProgress(), TrainingRecords()
-
-    def _count_optimizer_step(self, optimizer: Optimizer, *args: Any) -> None:
-        """Count optimizer steps that were actually executed by the gradient scaler.
-
-        Args:
-            optimizer (Optimizer): Optimizer whose step hook fired.
-            *args (Any): Extra arguments supplied by the optimizer hook.
-        """
-        self.optimizer_steps += 1
 
     def train_batch(self, lrx8: torch.Tensor, lrx4: torch.Tensor, lrx2: torch.Tensor, hr: torch.Tensor) -> torch.Tensor:
         """Take one deep-supervision Charbonnier step and update the EMA on accepted updates.
@@ -143,35 +128,6 @@ class Trainer:
                 self.ema.update_parameters(self.model)
         return loss.detach()
 
-    def _save_epoch_checkpoint(
-        self, run: Path, metrics: EvaluationResult, executor: ThreadPoolExecutor, report: Callable[[dict], None] | None = None
-    ) -> Future[None] | None:
-        """Record common validation results and publish the epoch artifacts.
-
-        Args:
-            run (Path): Experiment directory for portable weights and the full checkpoint.
-            metrics (EvaluationResult): Scores and counts for all benchmarks and their equal-weight means.
-            executor (ThreadPoolExecutor): Single background checkpoint writer.
-            report (Callable[[dict], None] | None, optional): Log one row after the checkpoint is durable. Defaults to None.
-
-        Returns:
-            Future[None] | None: Write to await on rank zero before saving another epoch.
-        """
-        improved = self.progress.finish_epoch(**metrics["mean"])
-        if self.context.is_main_process:
-            self.records.rows.append(build_epoch_record(self.progress, metrics))
-        return save_checkpoint(
-            Path(run, "last.pt"),
-            self.progress,
-            self.components,
-            self.settings,
-            executor=executor,
-            rank=self.context.rank,
-            records=self.records,
-            improved=improved,
-            report=report,
-        )
-
     def train_epoch(self, training: DataLoader, log: Callable[[str, float, int], None] | None) -> None:
         """Train one shuffled epoch and advance schedulers with accepted updates.
 
@@ -192,7 +148,7 @@ class Trainer:
             torch.backends.cudnn.benchmark = True
         for index, batch in enumerate(training):
             prepared = prepare_batch(batch, self.device)
-            loss = self.train_batch(prepared["lrx8"], prepared["lrx4"], prepared["lrx2"], prepared["hr"])
+            loss = self.train_batch(prepared["lrx8"], prepared["lrx4"], prepared["lrx2"], hr=prepared["hr"])
             if self.progress.step == 1 or self.progress.step % training_config.log_interval == 0:
                 if self.context.distributed:
                     loss = reduce_sum(loss)
@@ -204,19 +160,6 @@ class Trainer:
         if self.progress.updates == previous:
             raise RuntimeError("No optimizer updates completed in this epoch")
         self.scheduler.step()
-
-    def _validate(self, validation: dict[str, list[dict]]) -> EvaluationResult:
-        """Score all validation shards and reduce distributed totals.
-
-        Args:
-            validation (dict[str, list[dict]]): Local benchmark batches indexed by dataset name.
-
-        Returns:
-            EvaluationResult: Global scores after reducing distributed totals.
-        """
-        if self.use_cuda:
-            torch.backends.cudnn.benchmark = False
-        return evaluate_batches(self.eval_model, validation, self.config, self.device, distributed=self.context.distributed)
 
     def fit(self, training: DataLoader, validation: dict[str, list[dict]], run: Path) -> None:
         """Train through the target epoch and export the final network.
@@ -249,11 +192,81 @@ class Trainer:
                 metrics = self._validate(validation)
                 if pending is not None:
                     pending.result()
-                pending = self._save_epoch_checkpoint(run, metrics, executor, report)
+                pending = self._save_epoch_checkpoint(run, metrics, executor, report=report)
             if pending is not None:
                 pending.result()
         if self.context.is_main_process:
             save_weights(Path(run, "model.pt"), self.eval_model)
+
+    def _count_optimizer_step(self, optimizer: Optimizer, *args: Any) -> None:
+        """Count optimizer steps that were actually executed by the gradient scaler.
+
+        Args:
+            optimizer (Optimizer): Optimizer whose step hook fired.
+            *args (Any): Extra arguments supplied by the optimizer hook.
+        """
+        self.optimizer_steps += 1
+
+    def _save_epoch_checkpoint(
+        self,
+        run: Path,
+        metrics: EvaluationResult,
+        executor: ThreadPoolExecutor,
+        report: Callable[[dict], None] | None = None,
+    ) -> Future[None] | None:
+        """Record common validation results and publish the epoch artifacts.
+
+        Args:
+            run (Path): Experiment directory for portable weights and the full checkpoint.
+            metrics (EvaluationResult): Scores and counts for all benchmarks and their equal-weight means.
+            executor (ThreadPoolExecutor): Single background checkpoint writer.
+            report (Callable[[dict], None] | None): Log one row after the checkpoint is durable. Defaults to None.
+
+        Returns:
+            Future[None] | None: Write to await on rank zero before saving another epoch.
+        """
+        improved = self.progress.finish_epoch(**metrics["mean"])
+        if self.context.is_main_process:
+            self.records.rows.append(build_epoch_record(self.progress, metrics))
+        return save_checkpoint(
+            Path(run, "last.pt"),
+            self.progress,
+            self.components,
+            settings=self.settings,
+            executor=executor,
+            rank=self.context.rank,
+            records=self.records,
+            improved=improved,
+            report=report,
+        )
+
+    def _validate(self, validation: dict[str, list[dict]]) -> EvaluationResult:
+        """Score all validation shards and reduce distributed totals.
+
+        Args:
+            validation (dict[str, list[dict]]): Local benchmark batches indexed by dataset name.
+
+        Returns:
+            EvaluationResult: Global scores after reducing distributed totals.
+        """
+        if self.use_cuda:
+            torch.backends.cudnn.benchmark = False
+        return evaluate_batches(self.eval_model, validation, self.config, device=self.device, distributed=self.context.distributed)
+
+
+def _gloo_gradient(world_size: int, bucket: dist.GradBucket) -> torch.futures.Future[torch.Tensor]:
+    """Average a CUDA gradient bucket through Gloo without native CUDA reductions.
+
+    Args:
+        world_size (int): Number of processes sharing the global batch.
+        bucket (dist.GradBucket): Packed model gradients accumulated by DDP.
+
+    Returns:
+        torch.futures.Future[torch.Tensor]: Completed future containing the averaged gradients on the training GPU.
+    """
+    result: torch.futures.Future[torch.Tensor] = torch.futures.Future()
+    result.set_result(reduce_sum(bucket.buffer()).div_(world_size))
+    return result
 
 
 def train(
@@ -270,11 +283,11 @@ def train(
 
     Args:
         config (Config | str | Path): Validated recipe or path to a YAML file.
-        device (str, optional): CPU, CUDA device or automatic device selection. Defaults to auto.
-        output (str | Path, optional): Parent directory for new experiments. Defaults to results/train.
-        resume (str | Path | None, optional): Full training checkpoint. A resumed run
+        device (str): CPU, CUDA device or automatic device selection. Defaults to auto.
+        output (str | Path): Parent directory for new experiments. Defaults to results/train.
+        resume (str | Path | None): Full training checkpoint. A resumed run
             continues in the checkpoint directory and ignores the output argument. Defaults to None.
-        initial_weights (str | Path | None, optional): Override the initial model for a fresh run. Defaults to None.
+        initial_weights (str | Path | None): Override the initial model for a fresh run. Defaults to None.
 
     Returns:
         Path: Run directory containing the metrics, checkpoints and exported weights.
@@ -309,7 +322,7 @@ def train(
                 trainer.records.save_artifacts(run, recipe.evaluation.selection_metric)
             else:
                 run.mkdir(parents=True)
-            save_run_metadata(run, recipe, context, metadata, "eager", trainer.progress.epoch)
+            save_run_metadata(run, recipe, context, metadata=metadata, backend="eager", epoch=trainer.progress.epoch)
         trainer.fit(training, validation, run)
         if context.distributed:
             dist.barrier()

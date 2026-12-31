@@ -5,11 +5,17 @@ model:
 
 data:
   train:
-    dataset: ChangyuLiu/DIV2K
+  - dataset: ChangyuLiu/T91
     split: train
-    revision: 8610795f2867a6b9a0cacef5c7c2c8da2553f380
-  hr_prefix: DIV2K_train_HR/
-  expected_count: 800
+    revision: 210fc51fa382193caa765c33b88d318a8ff7389e
+    column: image
+    expected_count: 91
+  - dataset: ChangyuLiu/BSD200
+    split: test
+    revision: 035a3366db83e71b5e079e48aa00bdc30eb0b790
+    column: gt
+    scale: 2
+    expected_count: 200
   image_size: 128
   batch_size: 16
   workers: 4

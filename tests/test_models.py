@@ -18,7 +18,7 @@ from lapsrn.models.networks import CharbonnierLoss, LapSRN
 
 
 @pytest.mark.parametrize("shape, expected", [((8, 10), ((16, 20), (32, 40), (64, 80))), ((1, 1), ((2, 2), (4, 4), (8, 8)))])
-def test_model_levels_and_gradients(shape, expected):
+def test_model_levels_and_gradients(shape: tuple[int, int], expected: tuple[tuple[int, int], ...]) -> None:
     """Produce the three pyramid scales with finite gradients.
 
     Args:
@@ -38,7 +38,7 @@ def test_model_levels_and_gradients(shape, expected):
     assert all(parameter.grad.isfinite().all() for parameter in model.parameters())
 
 
-def test_model_state_dict_keys_and_count():
+def test_model_state_dict_keys_and_count() -> None:
     """Expose pyramid namespaces for the default and legacy depths."""
     model = LapSRN()
     keys = model.state_dict()
@@ -69,7 +69,7 @@ def test_model_state_dict_keys_and_count():
 
 
 @pytest.mark.parametrize("scale,level", [(2, 0), (4, 1), (8, 2)])
-def test_forward_at_matches_full_pyramid(scale, level):
+def test_forward_at_matches_full_pyramid(scale: int, level: int) -> None:
     """Compute only the requested level without changing its prediction.
 
     Args:
@@ -85,7 +85,7 @@ def test_forward_at_matches_full_pyramid(scale, level):
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
-def test_forward_at_skips_unused_pyramid_levels():
+def test_forward_at_skips_unused_pyramid_levels() -> None:
     """Stop before building levels beyond the requested scale."""
     model = LapSRN(channels=8, num_layers=2).eval()
     called = []
@@ -101,7 +101,7 @@ def test_forward_at_skips_unused_pyramid_levels():
 
 
 @pytest.mark.parametrize("scale", [0, 1, 3, 16, True])
-def test_forward_at_rejects_invalid_scale(scale):
+def test_forward_at_rejects_invalid_scale(scale: int) -> None:
     """Reject scales outside the trained pyramid.
 
     Args:
@@ -111,7 +111,7 @@ def test_forward_at_rejects_invalid_scale(scale):
         LapSRN(channels=8, num_layers=2).forward_at(torch.rand(1, 1, 4, 4), scale)
 
 
-def test_model_initializes_bilinear_transposed_filters():
+def test_model_initializes_bilinear_transposed_filters() -> None:
     """Start upsampling kernels from the repeated bilinear filter."""
     model = LapSRN(channels=8, num_layers=2)
     kernel = torch.tensor(
@@ -122,7 +122,7 @@ def test_model_initializes_bilinear_transposed_filters():
 
 
 @pytest.mark.parametrize("x", [torch.rand(1, 3, 8, 8), torch.rand(8, 8), torch.rand(1, 1, 0, 4)])
-def test_model_rejects_invalid_inputs(x):
+def test_model_rejects_invalid_inputs(x: torch.Tensor) -> None:
     """Require a nonempty single-channel NCHW batch.
 
     Args:
@@ -132,7 +132,7 @@ def test_model_rejects_invalid_inputs(x):
         LapSRN(channels=8, num_layers=2)(x)
 
 
-def test_charbonnier_loss_matches_formula():
+def test_charbonnier_loss_matches_formula() -> None:
     """Compute the mean square-root penalty with its stability constant."""
     criterion = CharbonnierLoss(eps=1e-6)
     inputs = torch.zeros(2, 1, 3, 3)

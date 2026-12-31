@@ -29,13 +29,13 @@ from lapsrn.utils.files import RELEASE_URL, download_weights
 pytestmark = pytest.mark.skipif(os.getenv("LAPSRN_RELEASE_TESTS") != "1", reason="Set LAPSRN_RELEASE_TESTS=1 to fetch pretrained weights")
 
 
-def test_release_manifest_matches_package():
+def test_release_manifest_matches_package() -> None:
     """Check that manual downloads and the installed CLI use identical checksums."""
     with urlopen(f"{RELEASE_URL}/SHA256SUMS", timeout=30) as response:
         assert response.read() == files("lapsrn").joinpath("SHA256SUMS").read_bytes()
 
 
-def test_release_weights_match_reference():
+def test_release_weights_match_reference() -> None:
     """Check state-dict count and numerical pyramid outputs from the released checkpoint."""
     path = download_weights("lapsrn")
     assert torch.load(path, map_location="cpu", weights_only=True)["kind"] == "lapsrn.model.v1"
@@ -57,7 +57,7 @@ def test_release_weights_match_reference():
         assert output.mean().item() == pytest.approx(mean, abs=1e-6)
 
 
-def test_release_weights_initialize_training():
+def test_release_weights_initialize_training() -> None:
     """Use the released weights as a valid starting point for new training runs."""
     path = download_weights("lapsrn")
     config = load_config()
@@ -67,7 +67,7 @@ def test_release_weights_initialize_training():
     torch.testing.assert_close(model.state_dict(), reference.state_dict(), rtol=0, atol=0)
 
 
-def test_bundled_example():
+def test_bundled_example() -> None:
     """Reproduce the bundled sample output with the released weights."""
     predictor = Predictor(download_weights("lapsrn"), device="cpu", scale=4)
     actual = predictor(Path("assets", "bird_lr.png"))
@@ -76,7 +76,7 @@ def test_bundled_example():
     assert np.abs(actual.astype(int) - expected.astype(int)).max() <= 1
 
 
-def test_default_recipe_uses_packaged_benchmarks():
+def test_default_recipe_uses_packaged_benchmarks() -> None:
     """Keep the packaged recipe independent of download caches."""
     config = load_config()
     assert config.name == "lapsrn"

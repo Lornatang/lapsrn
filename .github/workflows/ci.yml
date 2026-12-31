@@ -85,6 +85,6 @@ jobs:
           assert len(SHA256) == 64 and WEIGHTS.name == "lapsrn.pt"
           recipe = load_config("lapsrn")
           assert recipe.evaluation.scale == 4
-          assert recipe.data.train.dataset == "ChangyuLiu/DIV2K"
+          assert [source.dataset for source in recipe.data.train] == ["ChangyuLiu/T91", "ChangyuLiu/BSD200"]
           assert len(recipe.evaluation.benchmarks) == 4
           PY

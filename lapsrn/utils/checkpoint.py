@@ -78,17 +78,6 @@ class TrainingProgress:
         return improved
 
 
-def _save_atomic(path: Path, payload: dict) -> None:
-    """Publish a complete file only after serialization succeeds.
-
-    Args:
-        path (Path): Destination file.
-        payload (dict): Tensors and primitive metadata.
-    """
-    with stage_output_file(path) as temporary:
-        torch.save(payload, temporary)
-
-
 @dataclass
 class TrainingRecords:
     """Keep the committed metric rows and best model snapshots together.
@@ -107,7 +96,7 @@ class TrainingRecords:
         Args:
             run (Path): Experiment directory.
             selection (str): Metric selecting best.pt.
-            improved (list[str] | None, optional): Newly improved metrics. Omit to restore every best file and the entire CSV. Defaults to None.
+            improved (list[str] | None): Newly improved metrics. Omit to restore every best file and the entire CSV. Defaults to None.
         """
         for metric in self.best if improved is None else improved:
             weights = Path(run, f"best_{metric}.pt")
@@ -141,70 +130,70 @@ def _build_weights_payload(model: LapSRN, parameters: dict) -> dict:
     return {"kind": MODEL_KIND, "architecture": model.architecture, "parameters": parameters}
 
 
-def save_weights(path: Path, model: LapSRN) -> None:
-    """Export a trained network without its optimizer or training history.
+def _save_atomic(path: Path, payload: dict) -> None:
+    """Publish a complete file only after serialization succeeds.
 
     Args:
-        path (Path): Destination path for the completed file.
-        model (LapSRN): Unwrapped network that defines the exported architecture.
+        path (Path): Destination file.
+        payload (dict): Tensors and primitive metadata.
     """
-    _save_atomic(path, _build_weights_payload(model, model.state_dict()))
+    with stage_output_file(path) as temporary:
+        torch.save(payload, temporary)
 
 
-def load_model(path: str | Path, device: torch.device) -> LapSRN:
-    """Strictly load a standalone model export.
+def _snapshot_to_cpu(value: Any) -> Any:
+    """Detach a checkpoint tree from live parameters and optimizer buffers.
 
     Args:
-        path (str | Path): Released LapSRN weights or a standalone experiment export.
-        device (torch.device): Device on which to place the result.
+        value (Any): Nested state dictionaries, sequences, tensors or scalar metadata.
 
     Returns:
-        LapSRN: Strictly loaded network in evaluation mode.
-
-    Raises:
-        ValueError: If the export format, architecture or tensor shapes are invalid.
+        Any: Independent host storage. Wait for queued CUDA copies before reading it.
     """
-    path = Path(path)
-    data = torch.load(path, map_location="cpu", weights_only=True)
-    if (
-        not isinstance(data, dict)
-        or data.get("kind") != MODEL_KIND
-        or not isinstance(data.get("architecture"), dict)
-        or not isinstance(data.get("parameters"), dict)
-    ):
-        raise ValueError(f"Expected standalone LapSRN weights at {path}")
-    try:
-        architecture = ModelConfig(**data["architecture"]).architecture
-    except (TypeError, ValueError) as error:
-        raise ValueError("Invalid model architecture in weights") from error
-    model = LapSRN(**architecture)
-    state = data["parameters"]
-    try:
-        model.load_state_dict(state, strict=True)
-    except (RuntimeError, TypeError) as error:
-        raise ValueError(f"Weights do not match LapSRN architecture: {path}") from error
-    return model.to(device).eval()
+    if isinstance(value, torch.Tensor):
+        return value.detach().to(device="cpu", copy=True, non_blocking=True)
+    if isinstance(value, dict):
+        result = copy(value)
+        for key, item in value.items():
+            result[key] = _snapshot_to_cpu(item)
+        return result
+    if isinstance(value, (list, tuple)):
+        return type(value)(_snapshot_to_cpu(item) for item in value)
+    return value
 
 
-def initialize_model(config: ModelConfig, resume: Path | None) -> LapSRN:
-    """Build the network or start from matching standalone weights.
+def _write_checkpoint(path: Path, payload: dict, improved: list[str], report: Callable[[dict], None] | None) -> None:
+    """Write the recovery point before updating any derived files.
 
     Args:
-        config (ModelConfig): Architecture and optional starting weights for a new run.
-        resume (Path | None): Full checkpoint path. When set, skip loading initial weights.
+        path (Path): Full checkpoint destination.
+        payload (dict): Independent CPU snapshot.
+        improved (list[str]): Metrics whose best weights changed in this epoch.
+        report (Callable[[dict], None] | None): Log the committed row on the writer thread.
+    """
+    _save_atomic(path, payload)
+    records = TrainingRecords(payload["rows"], payload["best"])
+    records.save_artifacts(path.parent, payload["settings"]["evaluation"]["selection_metric"], improved)
+    if report is not None:
+        report(records.rows[-1])
+
+
+def capture_rng(device: torch.device) -> dict[str, Any]:
+    """Encode RNGs using only primitives and tensors supported by weights_only.
+
+    Args:
+        device (torch.device): Training device whose CUDA stream state should be captured.
 
     Returns:
-        LapSRN: Model ready for training or restoration of a full checkpoint.
-
-    Raises:
-        ValueError: If the weights do not match the requested architecture.
+        dict[str, Any]: Python, NumPy, CPU and optional CUDA random states.
     """
-    if resume or not config.initial_weights:
-        return LapSRN(**config.architecture)
-    model = load_model(Path(config.initial_weights), torch.device("cpu"))
-    if model.architecture != config.architecture:
-        raise ValueError("Initial model architecture does not match the recipe")
-    return model.train()
+    name, keys, pos, gaussian, cached = np.random.get_state()
+    return {
+        "python": random.getstate(),
+        "numpy": (name, np.asarray(keys).tolist(), pos, gaussian, cached),
+        "torch": torch.get_rng_state(),
+        "cuda": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
+    }
 
 
 def convert_legacy_checkpoint(source: str | Path, destination: str | Path) -> Path:
@@ -252,134 +241,25 @@ def convert_legacy_checkpoint(source: str | Path, destination: str | Path) -> Pa
     return path
 
 
-def capture_rng(device: torch.device) -> dict[str, Any]:
-    """Encode RNGs using only primitives and tensors supported by weights_only.
+def initialize_model(config: ModelConfig, resume: Path | None) -> LapSRN:
+    """Build the network or start from matching standalone weights.
 
     Args:
-        device (torch.device): Training device whose CUDA stream state should be captured.
+        config (ModelConfig): Architecture and optional starting weights for a new run.
+        resume (Path | None): Full checkpoint path. When set, skip loading initial weights.
 
     Returns:
-        dict[str, Any]: Python, NumPy, CPU and optional CUDA random states.
+        LapSRN: Model ready for training or restoration of a full checkpoint.
+
+    Raises:
+        ValueError: If the weights do not match the requested architecture.
     """
-    name, keys, pos, gaussian, cached = np.random.get_state()
-    return {
-        "python": random.getstate(),
-        "numpy": (name, np.asarray(keys).tolist(), pos, gaussian, cached),
-        "torch": torch.get_rng_state(),
-        "cuda": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
-    }
-
-
-def restore_rng(state: dict[str, Any], device: torch.device) -> None:
-    """Restore streams after construction and before creating the next epoch iterator.
-
-    Args:
-        state (dict[str, Any]): Random streams captured at an epoch boundary.
-        device (torch.device): Training device whose random stream should be restored.
-    """
-    random.setstate(state["python"])
-    name, keys, pos, gaussian, cached = state["numpy"]
-    np.random.set_state((name, np.array(keys, dtype=np.uint32), pos, gaussian, cached))
-    torch.set_rng_state(state["torch"])
-    if device.type == "cuda":
-        torch.cuda.set_rng_state(state["cuda"], device)
-
-
-def _snapshot_to_cpu(value: Any) -> Any:
-    """Detach a checkpoint tree from live parameters and optimizer buffers.
-
-    Args:
-        value (Any): Nested state dictionaries, sequences, tensors or scalar metadata.
-
-    Returns:
-        Any: Independent host storage. Wait for queued CUDA copies before reading it.
-    """
-    if isinstance(value, torch.Tensor):
-        return value.detach().to(device="cpu", copy=True, non_blocking=True)
-    if isinstance(value, dict):
-        result = copy(value)
-        for key, item in value.items():
-            result[key] = _snapshot_to_cpu(item)
-        return result
-    if isinstance(value, (list, tuple)):
-        return type(value)(_snapshot_to_cpu(item) for item in value)
-    return value
-
-
-def _write_checkpoint(path: Path, payload: dict, improved: list[str], report: Callable[[dict], None] | None) -> None:
-    """Write the recovery point before updating any derived files.
-
-    Args:
-        path (Path): Full checkpoint destination.
-        payload (dict): Independent CPU snapshot.
-        improved (list[str]): Metrics whose best weights changed in this epoch.
-        report (Callable[[dict], None] | None): Log the committed row on the writer thread.
-    """
-    _save_atomic(path, payload)
-    records = TrainingRecords(payload["rows"], payload["best"])
-    records.save_artifacts(path.parent, payload["settings"]["evaluation"]["selection_metric"], improved)
-    if report is not None:
-        report(records.rows[-1])
-
-
-def save_checkpoint(
-    path: Path,
-    progress: TrainingProgress,
-    components: dict,
-    settings: dict,
-    *,
-    executor: Executor,
-    rank: int,
-    records: TrainingRecords,
-    improved: list[str],
-    report: Callable[[dict], None] | None = None,
-) -> Future[None] | None:
-    """Collect random streams and publish one consistent epoch snapshot on rank zero.
-
-    Args:
-        path (Path): Checkpoint destination.
-        progress (TrainingProgress): Epoch, step and validation history.
-        components (dict): Unwrapped models, optimizers, schedulers, EMA and gradient scaler.
-        settings (dict): Training settings that must agree on resume.
-        executor (Executor): Background writer for an independent host snapshot.
-        rank (int): Global rank contributing its random state.
-        records (TrainingRecords): Epoch metrics and best snapshots for the current run.
-        improved (list[str]): Metrics whose best weights changed this epoch.
-        report (Callable[[dict], None] | None, optional): Optional logger for a committed epoch. Defaults to None.
-
-    Returns:
-        Future[None] | None: Pending write on the primary rank, or None on other ranks.
-    """
-    cuda = settings["device_type"] == "cuda"
-    rng = capture_rng(torch.device(settings["device_type"]))
-    world_size = settings["world_size"]
-    streams: list[Any] | None = [rng]
-    if world_size > 1:
-        streams = [None] * world_size if rank == 0 else None
-        dist.gather_object(rng, streams, dst=0)
-        if streams is None:
-            return None
-    payload = {
-        "kind": TRAINING_KIND,
-        "settings": settings,
-        "progress": asdict(progress),
-        "states": {name: component.state_dict() for name, component in components.items()},
-        "rank_rng": streams,
-    }
-    snapshot = _snapshot_to_cpu(payload)
-    if cuda:
-        # Wait once for all nonblocking copies before the writer reads host memory.
-        torch.cuda.current_stream().synchronize()
-    if improved:
-        states = snapshot["states"]
-        parameters = states["model"]
-        if "ema" in states:
-            parameters = {key.removeprefix("module."): value for key, value in states["ema"].items() if key.startswith("module.")}
-        weights = _build_weights_payload(components["model"], parameters)
-        records.best.update(dict.fromkeys(improved, weights))
-    snapshot["rows"] = records.rows.copy()
-    snapshot["best"] = records.best.copy()
-    return executor.submit(_write_checkpoint, path, snapshot, improved, report)
+    if resume or not config.initial_weights:
+        return LapSRN(**config.architecture)
+    model = load_model(Path(config.initial_weights), torch.device("cpu"))
+    if model.architecture != config.architecture:
+        raise ValueError("Initial model architecture does not match the recipe")
+    return model.train()
 
 
 def load_checkpoint(path: Path, components: dict, settings: dict, *, rank: int) -> tuple[TrainingProgress, TrainingRecords]:
@@ -463,3 +343,123 @@ def load_checkpoint(path: Path, components: dict, settings: dict, *, rank: int) 
     records = TrainingRecords(data["rows"], data["best"]) if rank == 0 else TrainingRecords()
     restore_rng(data["rank_rng"][rank], torch.device(settings["device_type"]))
     return progress, records
+
+
+def load_model(path: str | Path, device: torch.device) -> LapSRN:
+    """Strictly load a standalone model export.
+
+    Args:
+        path (str | Path): Released LapSRN weights or a standalone experiment export.
+        device (torch.device): Device on which to place the result.
+
+    Returns:
+        LapSRN: Strictly loaded network in evaluation mode.
+
+    Raises:
+        ValueError: If the export format, architecture or tensor shapes are invalid.
+    """
+    path = Path(path)
+    data = torch.load(path, map_location="cpu", weights_only=True)
+    if (
+        not isinstance(data, dict)
+        or data.get("kind") != MODEL_KIND
+        or not isinstance(data.get("architecture"), dict)
+        or not isinstance(data.get("parameters"), dict)
+    ):
+        raise ValueError(f"Expected standalone LapSRN weights at {path}")
+    try:
+        architecture = ModelConfig(**data["architecture"]).architecture
+    except (TypeError, ValueError) as error:
+        raise ValueError("Invalid model architecture in weights") from error
+    model = LapSRN(**architecture)
+    state = data["parameters"]
+    try:
+        model.load_state_dict(state, strict=True)
+    except (RuntimeError, TypeError) as error:
+        raise ValueError(f"Weights do not match LapSRN architecture: {path}") from error
+    return model.to(device).eval()
+
+
+def restore_rng(state: dict[str, Any], device: torch.device) -> None:
+    """Restore streams after construction and before creating the next epoch iterator.
+
+    Args:
+        state (dict[str, Any]): Random streams captured at an epoch boundary.
+        device (torch.device): Training device whose random stream should be restored.
+    """
+    random.setstate(state["python"])
+    name, keys, pos, gaussian, cached = state["numpy"]
+    np.random.set_state((name, np.array(keys, dtype=np.uint32), pos, gaussian, cached))
+    torch.set_rng_state(state["torch"])
+    if device.type == "cuda":
+        torch.cuda.set_rng_state(state["cuda"], device)
+
+
+def save_checkpoint(
+    path: Path,
+    progress: TrainingProgress,
+    components: dict,
+    settings: dict,
+    *,
+    executor: Executor,
+    rank: int,
+    records: TrainingRecords,
+    improved: list[str],
+    report: Callable[[dict], None] | None = None,
+) -> Future[None] | None:
+    """Collect random streams and publish one consistent epoch snapshot on rank zero.
+
+    Args:
+        path (Path): Checkpoint destination.
+        progress (TrainingProgress): Epoch, step and validation history.
+        components (dict): Unwrapped models, optimizers, schedulers, EMA and gradient scaler.
+        settings (dict): Training settings that must agree on resume.
+        executor (Executor): Background writer for an independent host snapshot.
+        rank (int): Global rank contributing its random state.
+        records (TrainingRecords): Epoch metrics and best snapshots for the current run.
+        improved (list[str]): Metrics whose best weights changed this epoch.
+        report (Callable[[dict], None] | None): Optional logger for a committed epoch. Defaults to None.
+
+    Returns:
+        Future[None] | None: Pending write on the primary rank, or None on other ranks.
+    """
+    cuda = settings["device_type"] == "cuda"
+    rng = capture_rng(torch.device(settings["device_type"]))
+    world_size = settings["world_size"]
+    streams: list[Any] | None = [rng]
+    if world_size > 1:
+        streams = [None] * world_size if rank == 0 else None
+        dist.gather_object(rng, streams, dst=0)
+        if streams is None:
+            return None
+    payload = {
+        "kind": TRAINING_KIND,
+        "settings": settings,
+        "progress": asdict(progress),
+        "states": {name: component.state_dict() for name, component in components.items()},
+        "rank_rng": streams,
+    }
+    snapshot = _snapshot_to_cpu(payload)
+    if cuda:
+        # Wait once for all nonblocking copies before the writer reads host memory.
+        torch.cuda.current_stream().synchronize()
+    if improved:
+        states = snapshot["states"]
+        parameters = states["model"]
+        if "ema" in states:
+            parameters = {key.removeprefix("module."): value for key, value in states["ema"].items() if key.startswith("module.")}
+        weights = _build_weights_payload(components["model"], parameters)
+        records.best.update(dict.fromkeys(improved, weights))
+    snapshot["rows"] = records.rows.copy()
+    snapshot["best"] = records.best.copy()
+    return executor.submit(_write_checkpoint, path, snapshot, improved, report)
+
+
+def save_weights(path: Path, model: LapSRN) -> None:
+    """Export a trained network without its optimizer or training history.
+
+    Args:
+        path (Path): Destination path for the completed file.
+        model (LapSRN): Unwrapped network that defines the exported architecture.
+    """
+    _save_atomic(path, _build_weights_payload(model, model.state_dict()))

@@ -65,11 +65,16 @@ You can also use [local snapshots](docs/experiments.md#local-snapshots).
 
 | Dataset | Split | Use |
 | --- | --- | --- |
-| [ChangyuLiu/DIV2K](https://huggingface.co/datasets/ChangyuLiu/DIV2K) | `train` | 800 training images under `DIV2K_train_HR/` |
+| [ChangyuLiu/T91](https://huggingface.co/datasets/ChangyuLiu/T91) | `train` | 91 training images from the `image` column |
+| [ChangyuLiu/BSD200](https://huggingface.co/datasets/ChangyuLiu/BSD200) | `test` | 200 training images from the `gt` column at `scale: 2` |
 | [ChangyuLiu/Set5](https://huggingface.co/datasets/ChangyuLiu/Set5) | `test` | 5 stored bicubic pairs per scale |
 | [ChangyuLiu/Set14](https://huggingface.co/datasets/ChangyuLiu/Set14) | `test` | 14 stored bicubic pairs per scale |
 | [ChangyuLiu/BSD100](https://huggingface.co/datasets/ChangyuLiu/BSD100) | `test` | 100 stored bicubic pairs per scale |
 | [ChangyuLiu/Urban100](https://huggingface.co/datasets/ChangyuLiu/Urban100) | `test` | 100 stored bicubic pairs per scale |
+
+The default training recipe matches the LapSRN paper's 291-image training set: 91 T91 images plus
+200 BSDS200 images. The BSD200 snapshot stores precomputed pairs under split `test`; the recipe selects
+the `gt` column of its `scale: 2` rows for the 200 training originals.
 
 ## Evaluate
 
@@ -85,11 +90,10 @@ lapsrn evaluate --config lapsrn --scale 4 --paper --output results/evaluation
 ```
 
 Use `--weights` to score a training export or the downloaded model.
-Scale 2× and 4× use stored bicubic pairs by default; scale 8× regenerates aligned pairs from the
-highest-coverage HR reference (the smallest stored scale) because the recipe treats 8× as a
-synthesized scale. `--paper` also regenerates pairs and quantizes predictions for 2× and 4×.
+All three scales use stored bicubic pairs by default. Use `--paper` to generate aligned pairs from
+the HR reference at the smallest stored scale and quantize predictions to 8-bit levels.
 The evaluator scores reconstructed luminance against BT.601 luminance references, crops `scale`
-pixels from every edge and quantizes predictions for generated-pair protocols. Each benchmark
+pixels from every edge and averages per-image scores. Each benchmark
 contributes equally to the overall mean. See the
 [evaluation protocol](docs/experiments.md#evaluation-protocol).
 
@@ -97,8 +101,8 @@ contributes equally to the overall mean. See the
 
 **Measured results.** These scores use the [v1.0.0 LapSRN weights][release] and full-image FP32
 inference on GitHub Actions (`ubuntu-latest`, 4 CPU threads). Scales 2× and 4× use stored bicubic pairs
-and floating-point predictions. Scale 8× regenerates aligned pairs from the stored HR reference and
-quantizes predictions to 8-bit levels. The evaluator crops `scale` pixels from each edge and scores
+and floating-point predictions. The 8× row uses `--paper` to regenerate aligned pairs and
+quantize predictions to 8-bit levels. The evaluator crops `scale` pixels from each edge and scores
 BT.601 luminance against the luminance reference. Each cell shows **PSNR (dB) / SSIM**. Higher is
 better for both metrics. Each dataset mean is the average of per-image scores.
 
@@ -113,7 +117,8 @@ The legacy table from the previous flat project is retained in the
 
 ## Train
 
-The [recipe](lapsrn/configs/lapsrn.yaml) trains on 128 × 128 HR crops bicubically downsampled to
+The [recipe](lapsrn/configs/lapsrn.yaml) trains on 291 HR originals (91 T91 images plus 200 BSD200
+images selected from the paper training sets) using 128 × 128 HR crops bicubically downsampled to
 1/8, 1/4 and 1/2 scale, with Charbonnier deep supervision on the x2, x4 and x8 targets
 (sum of the three terms, epsilon 1e-6). It uses the original optimizer defaults: SGD with
 `lr=1e-4`, momentum 0.9, weight decay 1e-4, milestone decay at epochs 50 and 100 with gamma 0.1

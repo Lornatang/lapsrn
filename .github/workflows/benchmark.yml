@@ -128,18 +128,22 @@ jobs:
           pattern: benchmark-results-x*
           merge-multiple: true
       - name: Combine results
+        env:
+          SCALES: ${{ inputs.scales }}
+          SHARDS: ${{ inputs.shards }}
         run: |
           python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
 
-          shards_count = 4
+          shards_count = int(os.environ["SHARDS"])
           results = {}
           rows = [
               "| Model | Scale | Set5 | Set14 | BSD100 | Urban100 |",
               "| --- | ---: | ---: | ---: | ---: | ---: |",
           ]
-          for scale in (2, 4, 8):
+          for scale in json.loads(os.environ["SCALES"]):
               small = json.loads(Path(f"benchmark-results-x{scale}-small.json").read_text(encoding="utf-8"))
               datasets = dict(small["datasets"])
               shards = [

@@ -23,6 +23,21 @@ SUPPORTED_SCALES = (2, 4, 8)
 SCALE_TO_LEVEL = {2: 0, 4: 1, 8: 2}
 
 
+def _validate_int(name: str, value: int, minimum: int = 1) -> None:
+    """Require an integer in range and reject booleans.
+
+    Args:
+        name (str): Configuration field to report.
+        value (int): Field value to check.
+        minimum (int): Inclusive lower bound. Defaults to 1.
+
+    Raises:
+        ValueError: If the value is not an integer or is below the minimum.
+    """
+    if type(value) is not int or value < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}")
+
+
 def validate_scale(scale: int) -> None:
     """Check a supported LapSRN magnification factor before building a model or resizing.
 
@@ -34,21 +49,6 @@ def validate_scale(scale: int) -> None:
     """
     if type(scale) is not int or scale not in SUPPORTED_SCALES:
         raise ValueError(f"Scale factor must be one of {SUPPORTED_SCALES}")
-
-
-def _validate_int(name: str, value: int, minimum: int = 1) -> None:
-    """Require an integer in range and reject booleans.
-
-    Args:
-        name (str): Configuration field to report.
-        value (int): Field value to check.
-        minimum (int, optional): Inclusive lower bound. Defaults to 1.
-
-    Raises:
-        ValueError: If the value is not an integer or is below the minimum.
-    """
-    if type(value) is not int or value < minimum:
-        raise ValueError(f"{name} must be an integer >= {minimum}")
 
 
 @dataclass(frozen=True)
@@ -80,8 +80,49 @@ class DatasetSource:
 
     @property
     def name(self) -> str:
-        """The repository or directory basename used in evaluation reports."""
+        """The repository or directory basename used in evaluation reports.
+
+        Returns:
+            str: Name used in reports and saved runs.
+        """
         return Path(self.dataset).name
+
+
+@dataclass(frozen=True)
+class TrainingSource(DatasetSource):
+    """Select HR training originals from one split and image column.
+
+    Attributes:
+        column (str): Embedded image column to train on, either ``image`` or paired ``gt``.
+        hr_prefix (str): Optional filename prefix that identifies the selected HR track.
+        expected_count (int | None): Required number of selected originals, if specified.
+        scale (int | None): Pair scale required when ``column`` is ``gt``.
+    """
+
+    column: str = "image"
+    hr_prefix: str = ""
+    expected_count: int | None = None
+    scale: int | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the split, selected column and row filters.
+
+        Raises:
+            ValueError: If the column, prefix, count or pair scale is invalid.
+        """
+        super().__post_init__()
+        if self.column not in ("image", "gt"):
+            raise ValueError("column must be image or gt")
+        if not isinstance(self.hr_prefix, str):
+            raise ValueError("hr_prefix must be a string")
+        if self.expected_count is not None:
+            _validate_int("expected_count", self.expected_count)
+        if self.column == "gt":
+            if self.scale is None:
+                raise ValueError("gt training sources require scale")
+            _validate_int("scale", self.scale, 2)
+        elif self.scale is not None:
+            raise ValueError("scale requires column gt")
 
 
 @dataclass(frozen=True)
@@ -136,18 +177,20 @@ class ModelConfig:
 
     @property
     def architecture(self) -> dict[str, int]:
-        """Arguments used to construct the network, excluding initial weights."""
+        """Arguments used to construct the network, excluding initial weights.
+
+        Returns:
+            dict[str, int]: Constructor arguments for the network.
+        """
         return {name: value for name, value in asdict(self).items() if name != "initial_weights"}
 
 
 @dataclass(frozen=True)
 class DataConfig:
-    """Select HR originals by filename prefix and configure HR patch and loader sizes.
+    """Select HR training originals and configure HR patch and loader sizes.
 
     Attributes:
-        train (DatasetSource): Snapshot and split containing the originals.
-        hr_prefix (str): Path prefix that identifies the HR track.
-        expected_count (int | None): Required number of matching originals.
+        train (tuple[TrainingSource, ...]): Snapshots and selections whose originals are combined for training.
         image_size (int): Side length of an HR training patch in pixels. Must be a multiple of 8.
         batch_size (int): Global number of patches per optimizer step.
         workers (int): Loader processes per rank. Zero decodes in the training process.
@@ -155,9 +198,7 @@ class DataConfig:
         validation_batch_size (int): Maximum number of matching images in a validation batch.
     """
 
-    train: DatasetSource
-    hr_prefix: str = ""
-    expected_count: int | None = None
+    train: tuple[TrainingSource, ...]
     image_size: int = 128
     batch_size: int = 16
     workers: int = 4
@@ -170,15 +211,21 @@ class DataConfig:
         Raises:
             ValueError: If a source or loader field is invalid.
         """
-        if not isinstance(self.train, DatasetSource):
-            raise ValueError("Provide a training source")
+        raw: object = self.train
+        if isinstance(raw, TrainingSource):
+            sources: tuple[TrainingSource, ...] = (raw,)
+        elif isinstance(raw, (tuple, list)) and all(isinstance(source, TrainingSource) for source in raw):
+            sources = tuple(raw)
+        else:
+            sources = ()
+        if not sources:
+            raise ValueError("Provide at least one training source")
+        if len({source.name.casefold() for source in sources}) != len(sources):
+            raise ValueError("Training sources must have unique names")
+        object.__setattr__(self, "train", sources)
         _validate_int("image_size", self.image_size, 8)
         if self.image_size % 8:
             raise ValueError("image_size must be a positive multiple of 8")
-        if not isinstance(self.hr_prefix, str):
-            raise ValueError("hr_prefix must be a string")
-        if self.expected_count is not None:
-            _validate_int("expected_count", self.expected_count)
         _validate_int("batch_size", self.batch_size)
         _validate_int("workers", self.workers, minimum=0)
         _validate_int("prefetch_factor", self.prefetch_factor)
@@ -315,11 +362,6 @@ class EvaluationConfig:
     paper: bool = False
     selection_metric: str = "psnr"
 
-    @property
-    def generate_pairs(self) -> bool:
-        """Whether to generate LR from HR for the paper protocol and scales without stored pairs."""
-        return self.paper or self.scale not in (2, 4)
-
     def __post_init__(self) -> None:
         """Validate benchmark identities, metric selection and scale.
 
@@ -336,6 +378,15 @@ class EvaluationConfig:
         if self.selection_metric not in ("psnr", "ssim"):
             raise ValueError("selection_metric must be psnr or ssim")
 
+    @property
+    def generate_pairs(self) -> bool:
+        """Generate LR pairs for the paper protocol.
+
+        Returns:
+            bool: True when evaluation generates LR images from HR originals.
+        """
+        return self.paper
+
 
 @dataclass(frozen=True)
 class Config:
@@ -343,7 +394,7 @@ class Config:
 
     Attributes:
         model (ModelConfig): Architecture and initialization.
-        data (DataConfig): Training source, patch sampling and batching.
+        data (DataConfig): Training sources, patch sampling and batching.
         train (TrainingConfig): Runtime settings and target epoch.
         optimizer (OptimizerConfig): Optimizer and learning rate schedule settings.
         loss (LossConfig): Charbonnier loss weight and epsilon.
@@ -359,7 +410,11 @@ class Config:
 
     @property
     def name(self) -> str:
-        """Use the same recipe name for runs and the released model."""
+        """Use the same recipe name for runs and the released model.
+
+        Returns:
+            str: Name used in reports and saved runs.
+        """
         return "lapsrn"
 
     def build_resume_settings(self) -> dict:
@@ -386,7 +441,7 @@ def load_config(path: Config | str | Path = "lapsrn") -> Config:
     """Load a nested YAML recipe or reuse an existing configuration.
 
     Args:
-        path (Config | str | Path, optional): Validated configuration, built-in recipe name or path to a YAML file.
+        path (Config | str | Path): Validated configuration, built-in recipe name or path to a YAML file.
             Defaults to lapsrn.
 
     Returns:
@@ -407,7 +462,12 @@ def load_config(path: Config | str | Path = "lapsrn") -> Config:
         raise ValueError(f"Expected YAML mapping in {path}")
     try:
         data = values.pop("data")
-        data["train"] = DatasetSource(**data["train"])
+        train = data["train"]
+        if isinstance(train, dict):
+            train = [train]
+        if not isinstance(train, list) or not train:
+            raise ValueError("data.train must be a non-empty list of training sources")
+        data["train"] = tuple(TrainingSource(**item) for item in train)
         evaluation = values.pop("evaluation")
         evaluation["benchmarks"] = tuple(BenchmarkSource(**item) for item in evaluation["benchmarks"])
         optimizer = values.pop("optimizer", {})

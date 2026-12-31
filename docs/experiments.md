@@ -7,11 +7,13 @@ Use `.[data]` for PSNR and SSIM evaluation and `.[train]` for training. Predicti
 
 [lapsrn.yaml](../lapsrn/configs/lapsrn.yaml) pins these Hugging Face snapshots. Each source specifies its own split.
 The first run fetches matching Parquet shards under `data/` and builds memory-mapped Arrow tables.
-Keep space for both the original shards and the cache. The DIV2K training split alone contains about 8.1 GB of Parquet data.
+Keep space for both the original shards and the cache. The T91 shards contain about 9.7 MB of Parquet data and the
+BSD200 test shard contains about 309 MB.
 
 | Dataset | Split | Revision | Selected images |
 | --- | --- | --- | ---: |
-| [DIV2K](https://huggingface.co/datasets/ChangyuLiu/DIV2K/tree/8610795f2867a6b9a0cacef5c7c2c8da2553f380) | train | `8610795f2867a6b9a0cacef5c7c2c8da2553f380` | 800 |
+| [T91](https://huggingface.co/datasets/ChangyuLiu/T91/tree/210fc51fa382193caa765c33b88d318a8ff7389e) | train | `210fc51fa382193caa765c33b88d318a8ff7389e` | 91 |
+| [BSD200](https://huggingface.co/datasets/ChangyuLiu/BSD200/tree/035a3366db83e71b5e079e48aa00bdc30eb0b790) | test | `035a3366db83e71b5e079e48aa00bdc30eb0b790` | 200 |
 | [Set5](https://huggingface.co/datasets/ChangyuLiu/Set5/tree/dc763738f41206a7f195831e50f0cf16a4abd051) | test | `dc763738f41206a7f195831e50f0cf16a4abd051` | 5 |
 | [Set14](https://huggingface.co/datasets/ChangyuLiu/Set14/tree/8dda982e72f45629547286319c2d10c7fd393d53) | test | `8dda982e72f45629547286319c2d10c7fd393d53` | 14 |
 | [BSD100](https://huggingface.co/datasets/ChangyuLiu/BSD100/tree/fd7f0f514e6ca10583505ecafc6af7e74d4d6af0) | test | `fd7f0f514e6ca10583505ecafc6af7e74d4d6af0` | 100 |
@@ -28,13 +30,15 @@ and every shard must declare the same total. For example, a single test shard is
 
 | Source | Required columns |
 | --- | --- |
-| Training originals | `filename` and `image` |
+| Raw training originals (`column: image`) | `filename` and `image` |
+| Paired training originals (`column: gt`) | `filename`, integer `scale` and `gt` |
 | Stored test pairs | `filename`, integer `scale`, `degradation`, `lr` and `gt` |
 | Uncropped test originals | `filename` and `image` |
 
 Store encoded images in the `bytes` field of each image struct. The reader ignores external paths.
-For custom training originals set `data.hr_prefix` to the required prefix or an empty string and set
-`expected_count` to the number of matching rows.
+Each `data.train` entry sets `column` (`image` or paired `gt`), optional `hr_prefix`, optional
+`expected_count`, and `scale` when `column: gt`. `hr_prefix` filters filenames and `scale` selects
+matching paired rows; every source must yield the declared count.
 
 ```shell
 lapsrn evaluate --config lapsrn --datasets datasets/Set14 --scale 4
@@ -50,8 +54,9 @@ To include a local benchmark during training, append an entry to `evaluation.ben
 
 ### Training and validation
 
-DIV2K has 11,200 rows in the pinned train split. The `DIV2K_train_HR/` prefix selects only the 800 originals.
-Each epoch draws a repeatable random 128 × 128 HR crop per original and epoch. The HR RGB crop is
+The default recipe uses the paper's 291 training images: 91 T91 originals from the `image` column and
+200 BSD200 originals from the `gt` column at `scale: 2` in the split named `test`. Each sampled original
+yields a repeatable random 128 × 128 HR crop that varies by epoch. The HR RGB crop is
 bicubically downsampled with antialiasing to 1/2, 1/4 and 1/8 scale, quantized to 8-bit levels and
 converted to BT.601 limited-range luminance. The 1/8 luminance is the model input; the 1/4, 1/2 and
 full-resolution luminance tensors are the x2, x4 and x8 deep-supervision targets. Each target is
@@ -68,7 +73,7 @@ Use `dataclasses.replace` to change fields in the Python API.
 | Section | Settings |
 | --- | --- |
 | `model` | 64 channels and 5 convolution layers per pyramid level before the transposed convolution; optional initial weights. |
-| `data` | Training source, HR prefix, 128-pixel HR crop size, expected count, global batch size, loader workers, prefetch and validation batch size. |
+| `data` | Training source list (column, HR prefix, expected count and optional pair scale), 128-pixel HR crop size, global batch size, loader workers, prefetch and validation batch size. |
 | `train` | Target epochs (150), seed, log interval, AMP and EMA settings. |
 | `optimizer` | Optimizer name (`sgd` or `adam`), learning rate, SGD momentum, weight decay, Nesterov flag, Adam betas/epsilon, milestones and gamma. |
 | `loss` | Weight of the summed deep-supervision Charbonnier loss and its epsilon. |
@@ -167,13 +172,13 @@ The evaluator uses full-image FP32 inference. Use `--datasets Set5` to select a 
 are separate deployment options. Measured results for the v1.0.0 weights are listed in the
 [README benchmark table](../README.md#benchmark-results).
 
-- For scales 2 and 4, stored bicubic pairs are used by default. For scale 8, or with `--paper`, pairs are
-  regenerated from the HR reference: the smallest stored scale row (2× on these snapshots, or an uncropped
+- Use stored bicubic pairs at 2×, 4× and 8× by default. With `--paper`, generate pairs from the HR
+  reference. The smallest stored scale row (2× on these snapshots, or an uncropped
   `image` row) is cropped from the top left to fit the scale, downsampled with antialiased cubic filtering and
   rounded to 8-bit values, and the LR axes are trimmed to even lengths with the matching GT region.
 - Predictions are BT.601 limited-range luminance reconstructed from the low-resolution input. Metrics are
   computed on that single-channel reconstructed luminance against the BT.601 luminance of the GT reference.
-  With generated pairs or `--paper`, predictions are rounded to 8-bit levels before scoring.
+  With `--paper`, predictions are rounded to 8-bit levels before scoring.
 - Both protocols shave `scale` columns from each side and `scale` rows from the top and bottom before scoring.
   PSNR uses peak 1.0 on [0, 1]-normalized luminance (equivalent to peak 255 on 8-bit luminance values).
   SSIM uses an 11 × 11 Gaussian window with standard deviation 1.5.

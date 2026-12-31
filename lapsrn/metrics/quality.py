@@ -46,7 +46,12 @@ def _build_gaussian_kernel(device: torch.device) -> torch.Tensor:
 
 
 def compute_psnr_ssim(
-    sr: torch.Tensor, gt: torch.Tensor, border: int = 0, y_only: bool = True, *, paper: bool = False
+    sr: torch.Tensor,
+    gt: torch.Tensor,
+    border: int = 0,
+    y_only: bool = True,
+    *,
+    paper: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Measure PSNR and SSIM on grayscale luminance or RGB images.
 
@@ -57,9 +62,9 @@ def compute_psnr_ssim(
     Args:
         sr (torch.Tensor): Predicted grayscale or RGB images, NCHW in [0, 1].
         gt (torch.Tensor): Corresponding ground truth images.
-        border (int, optional): Pixels removed from each edge before evaluation. Defaults to 0.
-        y_only (bool, optional): Evaluate luminance for RGB inputs instead of all channels. Defaults to True.
-        paper (bool, optional): Quantize predictions to 8-bit levels and use the paper luma coefficients. Defaults to False.
+        border (int): Pixels removed from each edge before evaluation. Defaults to 0.
+        y_only (bool): Evaluate luminance for RGB inputs instead of all channels. Defaults to True.
+        paper (bool): Quantize predictions to 8-bit levels and use the paper luma coefficients. Defaults to False.
 
     Returns:
         tuple[torch.Tensor, torch.Tensor]: Two vectors of per-image PSNR and SSIM scores.

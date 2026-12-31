@@ -12,6 +12,7 @@
 # limitations under the License.
 # ==============================================================================
 import random
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -34,7 +35,7 @@ from lapsrn.utils.image import (
 )
 
 
-def test_bgr_file_and_array_round_trip(tmp_path):
+def test_bgr_file_and_array_round_trip(tmp_path: Path) -> None:
     """Keep RGB model inputs and OpenCV BGR outputs consistent.
 
     Args:
@@ -50,7 +51,7 @@ def test_bgr_file_and_array_round_trip(tmp_path):
 
 
 @pytest.mark.parametrize("image", [np.zeros((5, 7), np.uint8), np.zeros((5, 7, 3), np.float32)])
-def test_reject_invalid_bgr_arrays(image):
+def test_reject_invalid_bgr_arrays(image: np.ndarray) -> None:
     """Reject grayscale and floating point inputs before inference.
 
     Args:
@@ -60,7 +61,7 @@ def test_reject_invalid_bgr_arrays(image):
         bgr_to_tensor(image)
 
 
-def test_random_crop_is_deterministic_and_pads_small_images():
+def test_random_crop_is_deterministic_and_pads_small_images() -> None:
     """Repeat the same crop for one sample stream and pad undersized images."""
     image = np.arange(9 * 11 * 3, dtype=np.uint8).reshape(9, 11, 3)
     first = random_crop(image, 6, rng=random.Random("seed"))
@@ -71,7 +72,7 @@ def test_random_crop_is_deterministic_and_pads_small_images():
     assert padded.shape == (20, 20, 3)
 
 
-def test_luminance_and_ycbcr_conversions():
+def test_luminance_and_ycbcr_conversions() -> None:
     """Use BT.601 limited-range coefficients and preserve colors on round trips."""
     image = torch.full((1, 3, 2, 2), 0.2)
     y = rgb_to_y(image)
@@ -84,7 +85,7 @@ def test_luminance_and_ycbcr_conversions():
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_merge_luma_uses_upsampled_lr_chroma(scale):
+def test_merge_luma_uses_upsampled_lr_chroma(scale: int) -> None:
     """Reconstruct RGB from SR luminance and only low-resolution chroma.
 
     Args:
@@ -108,7 +109,7 @@ def test_merge_luma_uses_upsampled_lr_chroma(scale):
         merge_luma(lr, sr_y, 3)
 
 
-def test_bicubic_downsample_and_benchmark_pair():
+def test_bicubic_downsample_and_benchmark_pair() -> None:
     """Antialias, quantize and crop aligned integer pairs."""
     image = torch.ones(2, 3, 51, 83)
     output = bicubic_downsample(image, 20, 31)
@@ -125,7 +126,7 @@ def test_bicubic_downsample_and_benchmark_pair():
         benchmark_pair(torch.zeros(3, 12, 12), 8)
 
 
-def test_luminance_pyramid_shapes_and_range():
+def test_luminance_pyramid_shapes_and_range() -> None:
     """Build the 1/8 input and all three deep-supervision luminance targets."""
     hr = torch.rand(2, 3, 32, 32)
     levels = luminance_pyramid(hr)
@@ -142,7 +143,7 @@ def test_luminance_pyramid_shapes_and_range():
         luminance_pyramid(torch.rand(1, 1, 32, 32))
 
 
-def test_bicubic_upsample_shapes():
+def test_bicubic_upsample_shapes() -> None:
     """Upsample CHW and NCHW tensors by each supported factor."""
     image = torch.rand(3, 5, 7)
     assert bicubic_upsample(image, 2).shape == (3, 10, 14)
