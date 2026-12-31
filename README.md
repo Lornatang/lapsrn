@@ -1,106 +1,186 @@
-# LapSRN-PyTorch
+# LapSRN
 
-### Overview
+Upscale RGB images by 2×, 4× or 8× with a single LapSRN model in PyTorch.
+The [recipe](lapsrn/configs/lapsrn.yaml) follows the deep-supervised Laplacian pyramid approach in [Lai et al.][paper].
 
-This repository contains an op-for-op PyTorch reimplementation of [Deep Laplacian Pyramid Networks for Fast and Accurate Super-Resolution](https://arxiv.org/pdf/1704.03915.pdf).
+[Pretrained models][release] · [Datasets](#datasets) · [Evaluate](#evaluate) ·
+[Experiments](docs/experiments.md) · [Development](CONTRIBUTING.md)
 
-### Table of contents
+## Quick start
 
-- [LapSRN-PyTorch](#lapsrn-pytorch)
-    - [Overview](#overview)
-    - [Table of contents](#table-of-contents)
-    - [About Deep Laplacian Pyramid Networks for Fast and Accurate Super-Resolution](#about-deep-laplacian-pyramid-networks-for-fast-and-accurate-super-resolution)
-    - [Download weights](#download-weights)
-    - [Download datasets](#download-datasets)
-    - [Test](#test)
-    - [Train](#train)
-    - [Result](#result)
-    - [Credit](#credit)
-        - [Deep Laplacian Pyramid Networks for Fast and Accurate Super-Resolution](#deep-laplacian-pyramid-networks-for-fast-and-accurate-super-resolution)
+Use Python 3.13.x and PyTorch 2.16.0 or later.
+Download the model once and predict at 2×, 4× or 8×.
 
-## About Deep Laplacian Pyramid Networks for Fast and Accurate Super-Resolution
+```bash
+git clone https://github.com/Lornatang/lapsrn.git
+cd lapsrn
+python -m pip install -e .
+lapsrn download lapsrn
+lapsrn predict --input assets/sample_lr.png --output results/sample-x4.png
+lapsrn predict --input assets/sample_lr.png --output results/sample-x2.png --scale 2
+lapsrn predict --input assets/sample_lr.png --output results/sample-x8.png --scale 8
+```
 
-If you're new to LapSRN, here's an abstract straight from the paper:
+<table>
+<tr><th>Input</th><th>LapSRN 4×</th></tr>
+<tr>
+<td><img src="assets/sample_lr.png" width="192" alt="Low-resolution sample input"></td>
+<td><img src="assets/sample_sr.png" width="192" alt="LapSRN output at 4×"></td>
+</tr>
+</table>
 
-Convolutional neural networks have recently demonstrated high-quality reconstruction for single-image superresolution. In this paper, we propose the
-Laplacian Pyramid Super-Resolution Network (LapSRN) to progressively reconstruct the sub-band residuals of high-resolution images. At each pyramid
-level, our model takes coarse-resolution feature maps as input, predicts the high-frequency residuals, and uses transposed convolutions for upsampling
-to the finer level. Our method does not require the bicubic interpolation as the pre-processing step and thus dramatically reduces the computational
-complexity. We train the proposed LapSRN with deep supervision using a robust Charbonnier loss function and achieve high-quality reconstruction.
-Furthermore, our network generates multi-scale predictions in one feed-forward pass through the progressive reconstruction, thereby facilitates
-resource-aware applications. Extensive quantitative and qualitative evaluations on benchmark datasets show that the proposed algorithm performs
-favorably against the state-of-the-art methods in terms of speed and accuracy.
+The default scale is 4×. Supported scales are 2×, 4× and 8×, and a single forward pass
+produces all three pyramid outputs `(x2, x4, x8)`. The network is single-channel: RGB input is
+converted to BT.601 limited-range luminance, each pyramid output is clamped to [0, 1] for display
+and metrics, and RGB prediction merges the reconstructed luminance with bicubic-upsampled
+low-resolution chroma (never ground-truth chroma). The network returns unclipped outputs from
+`forward()` to preserve the legacy training semantics.
 
-## Download weights
+Tiling is available for large inputs with `--tile-size` and `--tile-overlap` (32 LR pixels per edge
+by default). Because the deeper pyramid levels have a wide receptive field, tiled predictions near
+tile boundaries can differ from full-image inference. Prediction uses mixed FP16 precision on CUDA
+and FP32 on CPU; `--batch-size` groups same-sized images in one folder.
 
-- [Google Driver](https://drive.google.com/drive/folders/17ju2HN7Y6pyPK2CC_AqnAfTOe9_3hCQ8?usp=sharing)
-- [Baidu Driver](https://pan.baidu.com/s/1yNs4rqIb004-NKEdKBJtYg?pwd=llot)
+## Model weights
 
-## Download datasets
+[Release v1.0.0][release] includes [LapSRN weights][weights] and a [SHA-256 manifest][checksums].
+`lapsrn download lapsrn` saves `lapsrn.pt` under `results/pretrained_models/` and verifies it
+against the [manifest packaged with the code](lapsrn/SHA256SUMS). Verified downloads are reused;
+a corrupted download or cached file stops before deserialization.
 
-Contains DIV2K, DIV8K, Flickr2K, OST, T91, Set5, Set14, BSDS100 and BSDS200, etc.
+The released `lapsrn.pt` uses the same standalone `kind=lapsrn.model.v1` format as this project’s
+training exports, with explicit architecture (`channels=64`, `num_layers=5`) and parameters.
+The weights can initialize a new training run with
+`--initial-weights results/pretrained_models/lapsrn.pt`.
+Training exports `model.pt`, `best.pt`, `best_psnr.pt` and `best_ssim.pt` in that same format.
 
-- [Google Driver](https://drive.google.com/drive/folders/1A6lzGeQrFMxPqJehK9s37ce-tPDj20mD?usp=sharing)
-- [Baidu Driver](https://pan.baidu.com/s/1o-8Ty_7q6DiS3ykLU09IVg?pwd=llot)
+| Network | Scales | Model name | Weights |
+| --- | --- | --- | --- |
+| LapSRN | 2×, 4×, 8× | `lapsrn` | [`lapsrn.pt`][weights] |
 
-## Test
+## Datasets
 
-Modify the contents of the file as follows.
+The first training or evaluation run downloads the required Hugging Face Parquet shards.
+You can also use [local snapshots](docs/experiments.md#local-snapshots).
 
-- line 30: `upscale_factor` change to the magnification you need to enlarge.
-- line 32: `mode` change Set to valid mode.
-- line 70: `model_path` change weight address after training.
+| Dataset | Split | Use |
+| --- | --- | --- |
+| [ChangyuLiu/DIV2K](https://huggingface.co/datasets/ChangyuLiu/DIV2K) | `train` | 800 training images under `DIV2K_train_HR/` |
+| [ChangyuLiu/Set5](https://huggingface.co/datasets/ChangyuLiu/Set5) | `test` | 5 stored bicubic pairs per scale |
+| [ChangyuLiu/Set14](https://huggingface.co/datasets/ChangyuLiu/Set14) | `test` | 14 stored bicubic pairs per scale |
+| [ChangyuLiu/BSD100](https://huggingface.co/datasets/ChangyuLiu/BSD100) | `test` | 100 stored bicubic pairs per scale |
+| [ChangyuLiu/Urban100](https://huggingface.co/datasets/ChangyuLiu/Urban100) | `test` | 100 stored bicubic pairs per scale |
+
+## Evaluate
+
+Pass a [recipe name](lapsrn/configs/) or a YAML path to `--config`. Use `--scale` to choose 2, 4 or 8,
+`--datasets` to select benchmarks and `--output` to save predictions by dataset.
+
+```bash
+python -m pip install -e ".[data]"
+lapsrn evaluate --config lapsrn
+lapsrn evaluate --config lapsrn --scale 2
+lapsrn evaluate --config lapsrn --scale 8 --datasets Set5
+lapsrn evaluate --config lapsrn --scale 4 --paper --output results/evaluation
+```
+
+Use `--weights` to score a training export or the downloaded model.
+Scale 2× and 4× use stored bicubic pairs by default; scale 8× regenerates aligned pairs from the
+highest-coverage HR reference (the smallest stored scale) because the recipe treats 8× as a
+synthesized scale. `--paper` also regenerates pairs and quantizes predictions for 2× and 4×.
+The evaluator scores reconstructed luminance against BT.601 luminance references, crops `scale`
+pixels from every edge and quantizes predictions for generated-pair protocols. Each benchmark
+contributes equally to the overall mean. See the
+[evaluation protocol](docs/experiments.md#evaluation-protocol).
+
+### Benchmark results
+
+This README does not claim benchmark scores that were not measured in the refactored pipeline.
+The previous flat project reported Set5 PSNR values under its own dataset layout and resize
+pipeline; they are retained for provenance only in the
+[experiment notes](docs/experiments.md#legacy-results). Run `lapsrn evaluate` to produce scores
+with the protocol above and the released weights.
 
 ## Train
 
-Modify the contents of the file as follows.
+The [recipe](lapsrn/configs/lapsrn.yaml) trains on 128 × 128 HR crops bicubically downsampled to
+1/8, 1/4 and 1/2 scale, with Charbonnier deep supervision on the x2, x4 and x8 targets
+(sum of the three terms, epsilon 1e-6). It uses the original optimizer defaults: SGD with
+`lr=1e-4`, momentum 0.9, weight decay 1e-4, milestone decay at epochs 50 and 100 with gamma 0.1
+(equivalent to `StepLR(step_size=50, gamma=0.1)` within the 150-epoch budget) and batch size 16
+(configurable; the legacy flat code used 64). Set `optimizer.name: adam` to use Adam instead.
 
-- line 30: `upscale_factor` change to the magnification you need to enlarge.
-- line 32: `mode` change Set to train mode.
-
-If you want to load weights that you've trained before, modify the contents of the file as follows.
-
-- line 47: `start_epoch` change number of training iterations in the previous round.
-- line 48: `resume` change to `True`.
-
-## Result
-
-Source of original paper results: https://arxiv.org/pdf/1704.03915.pdf
-
-In the following table, the value in `()` indicates the result of the project, and `-` indicates no test.
-
-| Dataset | Scale |       PSNR       | 
-|:-------:|:-----:|:----------------:|
-|  Set5   |   2   | 37.25(**37.19**) |
-|  Set5   |   4   | 31.33(**31.16**) |
-|  Set5   |   8   | 26.14(**25.80**) |
-
-Low Resolution / Super Resolution / High Resolution
-<span align="center"><img src="assets/result.png"/></span>
-
-### Credit
-
-#### Deep Laplacian Pyramid Networks for Fast and Accurate Super-Resolution
-
-_Lai, Wei-Sheng and Huang, Jia-Bin and Ahuja, Narendra and Yang, Ming-Hsuan_ <br>
-
-**Abstract** <br>
-Convolutional neural networks have recently demonstrated high-quality reconstruction for single-image superresolution. In this paper, we propose the
-Laplacian Pyramid Super-Resolution Network (LapSRN) to progressively reconstruct the sub-band residuals of high-resolution images. At each pyramid
-level, our model takes coarse-resolution feature maps as input, predicts the high-frequency residuals, and uses transposed convolutions for upsampling
-to the finer level. Our method does not require the bicubic interpolation as the pre-processing step and thus dramatically reduces the computational
-complexity. We train the proposed LapSRN with deep supervision using a robust Charbonnier loss function and achieve high-quality reconstruction.
-Furthermore, our network generates multi-scale predictions in one feed-forward pass through the progressive reconstruction, thereby facilitates
-resource-aware applications. Extensive quantitative and qualitative evaluations on benchmark datasets show that the proposed algorithm performs
-favorably against the state-of-the-art methods in terms of speed and accuracy.
-
-[[Paper]](https://arxiv.org/pdf/1704.03915.pdf) [[Author's implements(MATLAB)]](https://github.com/phoenix104104/LapSRN) 
-
+```bash
+python -m pip install -e ".[train]"
+lapsrn train --config lapsrn
 ```
-@inproceedings{LapSRN,
-    author    = {Lai, Wei-Sheng and Huang, Jia-Bin and Ahuja, Narendra and Yang, Ming-Hsuan}, 
-    title     = {Deep Laplacian Pyramid Networks for Fast and Accurate Super-Resolution}, 
-    booktitle = {IEEE Conferene on Computer Vision and Pattern Recognition},
-    year      = {2017}
+
+To fine-tune the model, add `--initial-weights results/pretrained_models/lapsrn.pt`.
+Each epoch validates the recipe scale across all four benchmarks. The highest mean PSNR selects
+`best.pt`; set `evaluation.selection_metric: ssim` to select SSIM instead. The default recipe
+disables EMA to match the training baseline; `train.ema_decay` enables it.
+
+### Distributed training
+
+Launch one process per GPU. With the default batch size of 16, two GPUs process eight patches each.
+
+```bash
+torchrun --standalone --nproc-per-node=2 --module lapsrn train --config lapsrn --device cuda
+```
+
+### Resume training
+
+Each run saves its files in `results/train/lapsrn/<timestamp>/`.
+The final model is `model.pt`. To [resume](docs/experiments.md#resume) from the last completed
+epoch, pass the run’s `config.yaml` to `--config` and `last.pt` to `--resume`. Keep the same
+device type and process count.
+
+## Python API
+
+### Prediction
+
+```python
+from lapsrn import Predictor
+
+predictor = Predictor("results/pretrained_models/lapsrn.pt", scale=4)
+predictor.predict("assets/sample_lr.png", "results/sample-x4.png")
+```
+
+Pass a file or directory to `predictor.predict()`. For OpenCV arrays, `predictor(image)` accepts
+and returns a `uint8` NumPy array in HWC layout with BGR channels. Use `scale=2`, `4` or `8`.
+
+### Evaluation
+
+```python
+from lapsrn import evaluate
+
+scores = evaluate("lapsrn", datasets=["Set5", "Set14"], scale=4)
+print(scores["mean"]["psnr"])
+```
+
+### Training
+
+```python
+from lapsrn import train
+
+if __name__ == "__main__":
+    run_dir = train("lapsrn")
+```
+
+## Citation
+
+```bibtex
+@inproceedings{lai2017lapsrn,
+  author = {Wei-Sheng Lai and Jia-Bin Huang and Narendra Ahuja and Ming-Hsuan Yang},
+  title = {Deep Laplacian Pyramid Networks for Fast and Accurate Super-Resolution},
+  booktitle = {IEEE Conference on Computer Vision and Pattern Recognition},
+  year = {2017}
 }
 ```
+
+The project is distributed under the [Apache License 2.0](LICENSE).
+
+[paper]: https://arxiv.org/abs/1704.03915
+[release]: https://github.com/Lornatang/lapsrn/releases/tag/v1.0.0
+[weights]: https://github.com/Lornatang/lapsrn/releases/download/v1.0.0/lapsrn.pt
+[checksums]: https://github.com/Lornatang/lapsrn/releases/download/v1.0.0/SHA256SUMS
