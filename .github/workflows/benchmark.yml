@@ -8,17 +8,20 @@ permissions:
 
 jobs:
   benchmark:
-    name: Evaluate LapSRN (${{ matrix.scale }}×)
+    name: Evaluate LapSRN (${{ matrix.scale }}×, ${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
         scale: [2, 4, 8]
+        part: [small, "0", "1", "2", "3"]
     env:
       OMP_NUM_THREADS: "4"
       HF_HUB_DISABLE_TELEMETRY: "1"
       SCALE: ${{ matrix.scale }}
+      PART: ${{ matrix.part }}
+      SHARDS: "4"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -31,33 +34,43 @@ jobs:
           uv run --no-sync python - <<'PY'
           import json
           import os
+          from dataclasses import replace
           from pathlib import Path
 
-          from lapsrn import evaluate
+          import torch
+          from torch.utils.data import DataLoader, Subset
+
+          from lapsrn import evaluate, load_config
+          from lapsrn.data.dataset import BenchmarkDataset
+          from lapsrn.engine.evaluator import evaluate_batches
+          from lapsrn.utils.checkpoint import load_model
           from lapsrn.utils.files import download_weights
 
           scale = int(os.environ["SCALE"])
-          download_weights("lapsrn")
-          result = evaluate("lapsrn", device="cpu", scale=scale)
-          Path(f"benchmark-results-x{scale}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-          cells = []
-          for name in ("Set5", "Set14", "BSD100", "Urban100"):
-              dataset = result["datasets"][name]
-              cells.append(f"{dataset['psnr']:.2f} / {dataset['ssim']:.4f}")
-          table = (
-              "| Model | Scale | Set5 | Set14 | BSD100 | Urban100 |\n"
-              "| --- | ---: | ---: | ---: | ---: | ---: |\n"
-              f"| LapSRN | {scale}× | " + " | ".join(cells) + " |\n"
-          )
-          Path(f"benchmark-table-x{scale}.md").write_text(table, encoding="utf-8")
-          print(table, flush=True)
+          part = os.environ["PART"]
+          weights = download_weights("lapsrn")
+          if part == "small":
+              result = evaluate("lapsrn", device="cpu", scale=scale, datasets=["Set5", "Set14", "BSD100"])
+          else:
+              shard = int(part)
+              shards = int(os.environ["SHARDS"])
+              config = load_config()
+              evaluation = replace(config.evaluation, scale=scale)
+              config = replace(config, evaluation=evaluation)
+              source = next(item for item in evaluation.benchmarks if item.name == "Urban100")
+              dataset = BenchmarkDataset(source, evaluation)
+              indices = [index for index in range(len(dataset)) if index % shards == shard]
+              loader = DataLoader(Subset(dataset, indices), batch_size=1)
+              model = load_model(weights, torch.device("cpu"))
+              result = evaluate_batches(model, {"Urban100": loader}, config, torch.device("cpu"))
+          path = Path(f"benchmark-results-x{scale}-{part}.json")
+          path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps({"scale": scale, "part": part, **result}), flush=True)
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: benchmark-results-x${{ matrix.scale }}
-          path: |
-            benchmark-results-x${{ matrix.scale }}.json
-            benchmark-table-x${{ matrix.scale }}.md
+          name: benchmark-results-x${{ matrix.scale }}-${{ matrix.part }}
+          path: benchmark-results-x${{ matrix.scale }}-${{ matrix.part }}.json
   combine:
     name: Combine LapSRN benchmark results
     needs: benchmark
@@ -79,12 +92,29 @@ jobs:
               "| --- | ---: | ---: | ---: | ---: | ---: |",
           ]
           for scale in (2, 4, 8):
-              result = json.loads(Path(f"benchmark-results-x{scale}.json").read_text(encoding="utf-8"))
-              results[str(scale)] = result
-              cells = []
-              for name in ("Set5", "Set14", "BSD100", "Urban100"):
-                  dataset = result["datasets"][name]
-                  cells.append(f"{dataset['psnr']:.2f} / {dataset['ssim']:.4f}")
+              small = json.loads(Path(f"benchmark-results-x{scale}-small.json").read_text(encoding="utf-8"))
+              datasets = dict(small["datasets"])
+              shards = [
+                  json.loads(Path(f"benchmark-results-x{scale}-{shard}.json").read_text(encoding="utf-8"))["datasets"]["Urban100"]
+                  for shard in range(4)
+              ]
+              count = sum(item["num_images"] for item in shards)
+              if count != 100:
+                  raise ValueError(f"Incomplete Urban100 shards at {scale}x: {count}")
+              datasets["Urban100"] = {
+                  "psnr": sum(item["psnr"] * item["num_images"] for item in shards) / count,
+                  "ssim": sum(item["ssim"] * item["num_images"] for item in shards) / count,
+                  "num_images": count,
+              }
+              mean = {
+                  key: sum(item[key] for item in datasets.values()) / len(datasets)
+                  for key in ("psnr", "ssim")
+              }
+              results[str(scale)] = {"datasets": datasets, "mean": mean}
+              cells = [
+                  f"{datasets[name]['psnr']:.2f} / {datasets[name]['ssim']:.4f}"
+                  for name in ("Set5", "Set14", "BSD100", "Urban100")
+              ]
               rows.append(f"| LapSRN | {scale}× | " + " | ".join(cells) + " |")
           Path("benchmark-results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
           table = "\n".join(rows) + "\n"
